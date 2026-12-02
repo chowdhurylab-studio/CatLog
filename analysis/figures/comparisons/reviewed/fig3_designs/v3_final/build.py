@@ -15,9 +15,11 @@ Panels, 180 mm wide, a across the top and b and c side by side below it:
      a count and a share of the three together, and a grey Other column (a count, left out for both). CatLog's Right
      share bold.
   b  Papers with a wrong number: for each comparison CatLog's dot and the other's on one share axis ("Papers (%)"),
-     joined by a grey line that stops at the dots' edges, each labelled with its count (the sign tests are in the
-     legend). Its rows' names stand level with c's block labels, and its axis runs along the top, on the rule under
-     c's heads, its tick labels and "Papers (%)" on c's two head lines.
+     joined by a grey line that stops at the dots' edges, each labelled over it with its source and count ("CatLog 1",
+     "Opus 5.5 206"): centred on the dot, or from its left edge or to its right edge where centring would leave the
+     axis (the sign tests are in the legend). Each row is labelled in grey with only its papers compared, as a's and
+     c's blocks are, level with its dots. Its axis runs along the top, on the rule under c's heads, its tick labels and
+     "Papers (%)" on c's two head lines.
   c  What the wrong numbers were: counts by kind, in a's blocks under a's grey block labels; its last column stands
      under a's Other column and its rules end at a's right edge.
 
@@ -32,8 +34,10 @@ Inputs, in writing/research/three_way_test_20261118/: run/fig3_numbers_20261130.
 
 The build stops at the first failed check: every count, share and P value equals its expected number (EXPECT, below)
 and the registered scorers' totals; every drawn number and mark reads back as the files give it (recomputed apart from
-the drawing code); a's and c's block labels are grey and name no source; three panels, b and c filling the row below
-a; no two texts overlap, no text, line or mark leaves the page, no text touches a dot, square, line or rule; Arial
+the drawing code); a's and c's block labels and b's row labels are grey and name no source; each of b's dots carries
+the name a's rows give its colour, then its count, over the dot, clear of the row's other dot and within the axis's
+reach; three panels, b and c filling the row below a; no two texts overlap, no text, line or mark leaves the page, no
+text touches a dot, square, line or rule; Arial
 7 pt, with 8 pt bold titles and letters; bold only on the letters, the titles and CatLog's Right share; text in ink or
 grey and colour only on marks; no vertical line but the ticks; no ruled-out word in the figure or the legend; the
 legend at most 200 words, opening with Opus 5.5's setup (maximum effort, one session per paper, a two-line request,
@@ -387,19 +391,35 @@ for b, c in enumerate(COMPS):
 # ----------------------------------------------------------------------------------------------- b
 title(L0, Y0, 'b', 'Papers with a wrong number')
 bx = xmap(B_X0, B_X1, 0, 30)
+R_OUT = (DOT + EDGE) / 2 * PT                           # a dot's outer edge
+
+
+def dot_label(x, y, s, key):
+    """A dot's source and count over it, 0.75 mm above it: centred on the dot, or starting at its left edge where that
+    would run left of the axis's start (CatLog's dots sit near 0), or ending at its right edge where it would run past
+    the axis's end."""
+    w, ty = wmm(s), y - R_OUT - 0.75
+    if x - w / 2 < B_X0 - R_OUT:
+        return text(x - R_OUT, ty, s, 'b', 'dot label', key=key)
+    if x + w / 2 > B_X1:
+        return text(x + R_OUT, ty, s, 'b', 'dot label', ha='right', key=key)
+    return text(x, ty, s, 'b', 'dot label', ha='center', key=key)
+
+
 for j, c in enumerate(COMPS):
     y = YR[j]
-    text(X0, base(y - 1.55), c['name'], 'b', 'row')
-    text(X0, base(y + 1.55), f"{comma(c['papers'])} papers", 'b', 'row', color=GREY, key=('b', c['key'], 'papers'))
+    # the row's label: only its papers compared, in grey as a's and c's block labels, level with its dots (the dots'
+    # own labels name the sources)
+    text(X0, base(y), block_label(c), 'b', 'row', color=GREY, key=('b', c['key'], 'papers'))
     (kc, ko), n = c['wrong_papers'], c['papers']
     xc, xo = bx(100 * kc / n), bx(100 * ko / n)
     r = DOT / 2 * PT                                    # the line ends under the dots' opaque edges: no fill shows it
     if xo - xc <= 2 * r:
         stop(f"b {c['key']}: the two dots touch, so no joining line would show")
     line(xc + r, y, xo - r, y, 'b', 'join', lw=1.0, color=LIGHT, z=2)
-    for x, k, colour, side in ((xc, kc, CATLOG, 'catlog'), (xo, ko, c['colour'], 'other')):
+    for x, k, colour, side, name in ((xc, kc, CATLOG, 'catlog', 'CatLog'), (xo, ko, c['colour'], 'other', c['name'])):
         dot(x, y, colour, 'b', ('b', c['key'], side))
-        text(x, y - (DOT + EDGE) / 2 * PT - 0.75, comma(k), 'b', 'count', ha='center', key=('b', c['key'], side))
+        dot_label(x, y, f'{name} {comma(k)}', ('b', c['key'], side))
 axis('b', B_X0, B_X1, AXIS_Y, 0, 30, (0, 10, 20, 30), 'Papers (%)', C_HEAD[1], C_HEAD[0])   # level with c's heads
 
 # ----------------------------------------------------------------------------------------------- c
@@ -430,8 +450,9 @@ for b, c in enumerate(COMPS):
 # Each drawn number again, from the files and not from the drawing code's variables.
 def expected_texts():
     out = {}
-    for c, key, other_key in ((BASIC['rules'][RULE]['all'], 'opus', 'plain'),
-                              (SET['rules'][RULE]['catlog_vs_enzyextract']['all'], 'enzyextract', 'enzyextract')):
+    for c, key, other_key, other_name in ((BASIC['rules'][RULE]['all'], 'opus', 'plain', 'Opus 5.5'),
+                                          (SET['rules'][RULE]['catlog_vs_enzyextract']['all'], 'enzyextract',
+                                           'enzyextract', 'EnzyExtract')):
         cls = NUMS['classes'][key]
         for side, xy in (('catlog', 'x'), ('other', 'y')):
             right, wrong = c['totals'][f'{xy}_held'], c['totals'][f'{xy}_wrong_numbers']
@@ -449,8 +470,8 @@ def expected_texts():
             same(f'{key} {side}: the kinds add up to the wrong numbers', sum(cls[side].get(k, 0) for k, _ in KINDS), wrong)
         prim = BASIC['rules'][PRIMARY]['all'] if key == 'opus' else SET['rules'][PRIMARY]['catlog_vs_enzyextract']['all']
         p = prim['papers_with_a_wrong_number']
-        out[('b', key, 'catlog')] = comma(p['catlog'])
-        out[('b', key, 'other')] = comma(p[other_key])
+        out[('b', key, 'catlog')] = f"CatLog {comma(p['catlog'])}"            # each dot's label: its source and count
+        out[('b', key, 'other')] = f"{other_name} {comma(p[other_key])}"
         out[('b', key, 'papers')] = f"{comma(prim['papers'])} papers"
         out[('a', key, 'block')] = out[('c', key, 'block')] = f"{comma(prim['papers'])} papers"
     return out
@@ -472,11 +493,30 @@ for dt in DOTS:                                         # the dots' places
 # a's and c's block labels: grey, and no source named twice (the block's rows name the sources)
 same("block labels: two in a and two in c", sorted(t['panel'] for t in TEXTS if t['role'] == 'block'),
      ['a', 'a', 'c', 'c'])
+same("b's row labels: one for each comparison", [t['key'] for t in TEXTS if t['role'] == 'row'],
+     [('b', c['key'], 'papers') for c in COMPS])
 for t in TEXTS:
-    if t['role'] == 'block':
-        same(f"{t['panel']}'s block label {t['s']!r}: grey", t['color'], GREY)
+    if t['role'] in ('block', 'row'):
+        same(f"{t['panel']}'s {t['role']} label {t['s']!r}: grey", t['color'], GREY)
         for name in ('CatLog', 'Opus', 'EnzyExtract'):
-            same(f"{t['panel']}'s block label {t['s']!r} names no source ({name})", name in t['s'], False)
+            same(f"{t['panel']}'s {t['role']} label {t['s']!r} names no source ({name})", name in t['s'], False)
+# b's dots: each labelled with the name a's rows give its colour, then its count (the read-back checks the count)
+A_KEY = {}                                              # a's colour key: a square's colour -> the name on its row
+for t in TEXTS:
+    if t['panel'] == 'a' and t['role'] == 'source':
+        ty = t['artist'].get_position()[1]
+        sq = [m for m in SQUARES if m['panel'] == 'a' and abs(m['y'] - (ty - CAP * TXT * PT / 2)) < 1e-9]
+        same(f"a's row {t['s']!r}: one square", len(sq), 1)
+        same(f"a's colour key: {sq[0]['colour']} names one source", A_KEY.setdefault(sq[0]['colour'], t['s']), t['s'])
+same("a's colour key: CatLog and the two others", sorted(A_KEY.values()), ['CatLog', 'EnzyExtract', 'Opus 5.5'])
+same("b's dot labels: one for each dot", sorted(t['key'] for t in TEXTS if t['role'] == 'dot label'),
+     sorted(dt['key'] for dt in DOTS))
+for t in TEXTS:
+    if t['role'] == 'dot label':
+        dt = next(dt for dt in DOTS if dt['key'] == t['key'])
+        name = A_KEY[dt['colour']]
+        same(f"b's label {t['s']!r} names its dot's source, then a count", re.fullmatch(re.escape(name) + r' [\d,]+', t['s'])
+             is not None, True)
 
 # ----------------------------------------------------------------------------------------------- page checks
 FIG.canvas.draw()
@@ -555,6 +595,25 @@ same(f"c's last column ends within 10 mm of its rules' end ({C_X1 - C_RIGHT:.1f}
 C_LAST = {round(a[2], 2) for t, a in BOXES if t['key'] and t['key'][0] == 'c' and t['key'][-1] == KINDS[-1][0]}
 A_OTHER = {round(a[2], 2) for t, a in BOXES if t['key'] and t['key'][0] == 'a' and t['key'][-1] == 'other'}
 same("c's last column: its counts end where a's Other counts end", (len(C_LAST), C_LAST == A_OTHER), (1, True))
+# b's labels: each dot's stands over its own dot, 0.2 to 0.5 mm above it (so it reads with its dot, not the axis), 1.5 mm
+# clear of the row's other dot and within the axis's reach; each row's stands level with its two dots and ends at least
+# 1.5 mm left of them
+for t, a in BOXES:
+    if t['role'] == 'dot label':
+        dt = next(dt for dt in DOTS if dt['key'] == t['key'])
+        same(f"b's label {t['s']!r} stands 0.2 to 0.5 mm above its dot", 0.2 <= dt['y'] - dt['r'] - a[3] <= 0.5, True)
+        same(f"b's label {t['s']!r} stands over its dot", a[0] <= dt['x'] <= a[2], True)
+        for m in DOTS:
+            if m is not dt and abs(m['y'] - dt['y']) < 1e-9:
+                same(f"b's label {t['s']!r} keeps 1.5 mm clear of its row's other dot",
+                     a[2] + 1.5 <= m['x'] - m['r'] or m['x'] + m['r'] + 1.5 <= a[0], True)
+        same(f"b's label {t['s']!r} stays within the axis's reach", B_X0 - R_OUT - 1e-6 <= a[0] and a[2] <= B_X1, True)
+    elif t['role'] == 'row':
+        ty = t['artist'].get_position()[1]
+        row = [m for m in DOTS if abs(m['y'] - (ty - CAP * TXT * PT / 2)) < 1e-9]
+        same(f"b's row label {t['s']!r} stands level with two dots", len(row), 2)
+        same(f"b's row label {t['s']!r} ends at least 1.5 mm left of its dots",
+             a[2] + 1.5 <= min(m['x'] - m['r'] for m in row), True)
 MARK_COLOURS = {CATLOG, OPUS, ENZ}
 for m in DOTS + SQUARES:
     same('marks in the colour code', m['colour'] in MARK_COLOURS, True)

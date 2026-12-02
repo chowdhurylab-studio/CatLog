@@ -3,6 +3,9 @@ blind judging, with design D's panel a and the judges' fixes as the coordinating
 independently the same day (CHECK.md): c now counts papers by when they were first read (118 of 8,991, not 121), d is
 titled by what it counts (times, not papers), its totals are in ink and its blocks are step areas.
 30 Nov 2026, colour code: a's database row is navy (was brown) and d's one rule Fig. 1's pale catalogue green (was mint).
+2 Dec 2026, d's halves named (the owner found the two directions confusing): After the rule above the line and Applied
+back below it, by the y axis at the size of its title; its totals read 'on papers read after the rule' and 'applied back to
+papers read before the rule'.
 
   a  Errors found        CatLog's values its checks removed (red) or corrected (green), each value once: under Audits when
                          an audit found it, else under Searches when a search for the same error did, else under Unit and
@@ -555,7 +558,6 @@ ax_d.set_yticks([-60, -40, -20, 0, 20, 40, 60])
 ax_d.set_yticklabels(['60', '40', '20', '0', '20', '40', '60'])
 for v in (60, 40, 20, 0):
     number('d', 'rule acts per 100 papers axis tick (both ways)', str(v), 'the axis scale (not data)', 'tick')
-ax_d.set_ylabel('Rule acts per 100 papers read', fontsize=SIZE, labelpad=1.5)
 papers_axis(ax_d, 'd')
 
 
@@ -568,15 +570,29 @@ def dy(v):
 
 
 D_HALF = (R2_B - R2_T) / 2 / D_YMAX                      # mm per act per 100 papers
+# 2 Dec 2026, the halves named (the owner found the two directions confusing): each half of the y axis carries its name
+# in plain words, at the size of the axis title and the ticks, turned like the title and centred on its half, just left
+# of the tick labels where the title stood; the title moves one line further out, in line with the letter d
+HALF_SIZE, HALF_GAP, TITLE_GAP = SIZE, 1.5 * PT, 0.6     # pt; mm from the ticks (the title's gap before); mm to the title
+D_TICK_L = D_L - 3.5 * PT - width_mm('60')               # the tick labels' left edge: tick 2 pt, pad 1.5 pt, then '60'
+D_HALVES = {}
+for key, name, v in (('after', 'After the rule', D_YMAX / 2), ('back', 'Applied back', -D_YMAX / 2)):
+    D_HALVES[key] = FIG.text((D_TICK_L - HALF_GAP) / W, 1 - dy(v) / H, name, rotation=90, ha='right', va='center',
+                             fontsize=HALF_SIZE, color=INK, family='Arial')
+    TEXTS.append(dict(arts=[D_HALVES[key]], s=name, may=set(), panel='d'))
+HALF_W = max(t.get_window_extent(R).width for t in D_HALVES.values()) / FIG.dpi * 25.4   # a turned line's depth, mm
+ax_d.set_ylabel('Rule acts per 100 papers read', fontsize=SIZE, labelpad=(HALF_GAP + HALF_W + TITLE_GAP) / PT)
 D_TEXTS = {}
 # the two totals in ink, as b's counts: each holds both blocks (2,966 = 1,371 + 1,595; 2,945 = 336 + 2,609), so green,
 # the colour of one block, would give it to that block
-D_TEXTS['up'] = line(dx(250), dy(50), [(fmt(D_UP), BIG, True, False, INK), (' rule in place', SIZE, False, False, INK)],
-                     panel='d')
+D_TEXTS['up'] = line(dx(250), dy(50), [(fmt(D_UP), BIG, True, False, INK),
+                                       (' on papers read after the rule', SIZE, False, False, INK)], panel='d')
 number('d', 'times a rule in place when the paper was read acted on it', fmt(D_UP), f'{BF} REACH less READ_BEFORE, the '
        '16 rules and flags of LEARNED')
-D_TEXTS['down'] = line(dx(B.NOW - 250), dy(-50), [(fmt(D_DN), BIG, True, False, INK),
-                                                  (' applied back', SIZE, False, False, INK)], ha='right', panel='d')
+D_TEXTS['down'] = line(dx(B.NOW - 250), dy(-50),
+                       [(fmt(D_DN), BIG, True, False, INK),
+                        (' applied back to papers read before the rule', SIZE, False, False, INK)],
+                       ha='right', panel='d')
 number('d', 'times a rule written after the paper was read acted on it', fmt(D_DN), f'{BF} READ_BEFORE (FULL_BACK[0]), the '
        '16 rules and flags of LEARNED')
 
@@ -696,6 +712,20 @@ for key, inside in (('other', lambda i: (0, UO[i])), ('one', lambda i: (-(DO[i] 
                         f'papers {p0:.0f} to {p1:.0f}; blocks ' + ', '.join(
                             f'{D_EDGES[i]}: {inside(i)[0] * D_HALF:.2f}..{inside(i)[1] * D_HALF:.2f}' for i in range(D_N)
                             if not (D_EDGES[i + 1] <= p0 or D_EDGES[i] >= p1)))
+# d: each half's name centred inside its own half of the y axis, between the axis title and the tick labels, and the
+# title starting at the letter d, as every panel's content starts at its letter, so well clear of c (2 Dec 2026)
+TICK_L = min(box_mm([t])[0] for t in ax_d.get_yticklabels() if t.get_visible() and t.get_text().strip())
+YT = box_mm([ax_d.yaxis.label])
+for key, v in (('after', D_YMAX / 2), ('back', -D_YMAX / 2)):
+    b = box_mm([D_HALVES[key]])
+    lo, hi = (R2_T, dy(0)) if v > 0 else (dy(0), R2_B)
+    if not (lo + 0.5 <= b[1] and b[3] <= hi - 0.5 and abs((b[1] + b[3]) / 2 - dy(v)) < 0.05):
+        problems.append(f'd: the name of the {key!r} half is not centred inside its half ({lo:.2f} to {hi:.2f} mm): {b}')
+    if not (YT[2] + 0.4 <= b[0] and b[2] <= TICK_L - 0.3):
+        problems.append(f'd: the name of the {key!r} half is not between the axis title ({YT[2]:.2f}) and the tick labels '
+                        f'({TICK_L:.2f}): {b}')
+if not (YT[0] >= RX - 0.1 and R2_T <= YT[1] and YT[3] <= R2_B):
+    problems.append(f'd: the axis title starts left of the letter d ({RX} mm) or is longer than the axis: {YT}')
 # fonts: Arial at the owner's sizes only
 SIZES = {SIZE, TITLE, LETTER, BIG}
 for t in ALL_T:
