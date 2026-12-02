@@ -1,5 +1,5 @@
 column	header	meaning
-test	Test	Which test the value was judged in: random (papers drawn at random; 147 in the judging behind the final verdict) or locked (83 held-out papers).
+test	Test	Which test the value was judged in: the test on 147 random papers or the test on 83 unread papers.
 pmid	PubMed ID	PubMed identifier of the paper the value comes from.
 source	Stored by	Which reading stored the value: CatLog, or plain (one plain reading of each paper by Claude Opus 5.5).
 claim_id	Claim ID	Identifier of the value in the judging’s records (each judged value is a ‘claim’), for tracing its verdict.
@@ -22,9 +22,9 @@ judges_reason	Judges’ reasons	Word for word, the reasons of the judges whose v
 dissent	Dissenting judge	For the 11 split values, the outvoted judge’s verdict and reason; blank where the judges agreed.
 found_at_j1	Place found (judge 1)	Where the first judge found the value in the paper: page, table row and column, or text passage.
 claim_kind	Disputed or agreeing pair	Disputed: only this reading stored the value (96 values). Agreeing pair: matched by number with the other reading’s value, sampled for judging (1 value).
-first_judging	First judging’s verdict	Random test only: verdict and votes in that test’s first judging, before the judging that gave the final verdict; blank for the locked test.
+first_judging	First judging’s verdict	Test on 147 random papers only: verdict and votes in that test’s first judging, before the judging that gave the final verdict; blank for the test on unread papers.
 printed_header	Header as printed	CatLog’s 40 values only: the printed header or sentence giving the value’s unit; for 7334001, both readings of the contested exponent.
 value_as_printed	Value as printed	CatLog’s 40 values only: the printed cell with its printed unit taken at face value, converted to the stored unit; both readings for 7334001.
 arithmetic	Unit-change arithmetic	CatLog’s 34 deliberate unit changes: printed cell to stored value, then the paper’s own numbers on the scale; 9973343’s per-row figures computed for this table.
-later_check	Checks after judging	Agents’ checks against the paper made after the judging (post hoc), or a note that none has run; blank for the random test’s plain-reading values.
+later_check	Checks after judging	Agents’ checks against the paper made after the judging (post hoc), or a note that none has run; blank for the plain reading’s values in the test on 147 random papers.
 details	Reading’s notes	The reading’s own notes on the value (place, assay, caveats), in full, as the judges saw them.

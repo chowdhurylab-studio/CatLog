@@ -1,0 +1,2 @@
+Get the enzyme kinetics data from this paper (it is in this folder): every kcat, Km and kcat/Km, with the enzyme, organism, variant, substrate, pH and temperature.
+Save it as JSON rows in {OUT}, with kcat in s^-1, Km in mM and kcat/Km in mM^-1 s^-1.

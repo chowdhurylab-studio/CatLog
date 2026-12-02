@@ -3,22 +3,31 @@
 
     python3 -I -B sync_analysis.py --catlog CATLOG --kit KIT --names NAMES.tsv [--check]
 
-CATLOG is the CatLog folder the authors work in, KIT the folder the two tests ran in (its code/ is a git worktree of the
-CatLog repository on the tests' branch). Only the files in FILES come over. The kit's own code (code/tools/w1/, with the
-texts its sessions followed) comes from the kit's commit KIT_COMMIT, by `git show`: the commit the locked test's report
-ran at, which its results record; the kit's later commits and uncommitted edits are for a third test that was not run.
-Every other file comes as it is on disk; each source's commit, and the copied files that differ from it, are printed.
+CATLOG is the CatLog folder the authors work in, KIT the folder where two tests were run while CatLog was built (the
+locked and random tests, not reported in the paper; its code/ is a git worktree of the CatLog repository on their
+branch). Only the files in FILES come over. The kit's own code (code/tools/w1/, with the texts its sessions followed)
+comes from the kit's commit KIT_COMMIT, by `git show`: the commit the locked test's report ran at, which its results
+record; the kit's later commits and uncommitted edits are for a third test that was not run. Every other file comes as
+it is on disk, among them the paper's test (from CATLOG) and the format check its first reading ran (KIT's
+papers/check_rows.py); each source's commit, and the copied files that differ from it, are printed.
 Nothing is read in either folder beyond those files and git's view of them (no paper text, no data file, no .env).
 
 Every change to a copied file is made here, by code, as sync_from_catlog.py makes its changes (its functions are used):
   1. RULES, in order. Each names its files and how often it must match (None: at least once); when it matches more or
      less often, the source has changed and the sync stops. They turn the authors' folders into placeholders that say
-     what the folder is: <the CatLog folder>, <the kit folder>, <the first layout of the kit folder> (where the kit
-     ran before it moved), <the earlier CatLog folder> (the earlier system), <the home folder> and <the scratch folder
-     of the session that ran the sweep>; a session folder's name keeps its shape with the user's name as <user>; the
-     made-up home folders of the kit's tests become /home/x and /home/s (and the session folders named after made-up
-     homes -home-x- and -home-y); the ids of the authors' claude.ai connectors in the sessions' deny list become
-     mcp__<connector id>; and a reviewer's pronoun becomes 'their'.
+     what the folder is: <the CatLog folder>, <the kit folder>, <the first layout of the kit folder> (where the kit ran
+     before it moved), <the earlier CatLog folder> (the earlier system), <the home folder>, <the scratch folder of the
+     session that ran the sweep>, <the session temp folder> (the temp folder of the authors' Claude Code sessions, named
+     after their user id), <the folder of the paper files> (where the Supplementary Data and the source data are
+     written; its name is a person's) and <the hand check folder> (a person's folder, whose helpers the people's check
+     draw imports); the run script of the site-derived figures has its two folders quoted first, and its temp folder
+     quoted; a session folder's name keeps its shape with the user's name as <user>; the made-up home folders of the
+     kit's tests become /home/x and /home/s (and the session folders named after made-up homes -home-x- and -home-y);
+     the ids of the authors' claude.ai connectors in the sessions' deny list become mcp__<connector id>; a reviewer's
+     pronoun, and the owner's, become 'their'; the owner's words, where two scripts quote the authors' chat, become a
+     short neutral account of what was asked; a count named after a person's initials in the people's check draw becomes
+     'given'; and a local-path test that spells a home folder is written with /[U]sers/, the same test (a substring test
+     becomes the equivalent re.search).
   2. E-mail addresses in Python string literals become the CATLOG_CONTACT_EMAIL setting (sync_from_catlog.contact).
   3. People's names become the neutral labels of NAMES.tsv (sync_from_catlog.read_names: private, never part of this
      repository; without it nothing is written).
@@ -30,7 +39,7 @@ are removed, analysis/README.md is never touched, and nothing is committed: read
 
 The patterns below write a home folder as /[U]sers/, so that a search of this repository for machine paths finds none.
 """
-import argparse, fnmatch, re, subprocess, sys
+import argparse, fnmatch, re, subprocess, sys, textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,10 +59,13 @@ scan_judges scan_reads score_locked score_rand score_randfull score_w1 test_w1 v
 w1_setup'''.split()
 HARD = 'paper/evidence/hard_cases_20261102'
 FIG4_EV = 'writing/figures/fig4/v2/evidence'
+TW = 'writing/research/three_way_test_20261118'  # the paper's test
+SITE = 'writing/figures/site_derived'
 
 # (path here under analysis/, source folder, path in the source folder)
 FILES = (
-    # the tests: the kit's runners, judges, audits, scorers, shared code and tests, and the texts its sessions followed
+    # the two tests run while CatLog was built, not reported in the paper (the locked and random tests): the kit's
+    # runners, judges, audits, scorers, shared code and tests, and the texts its sessions followed
     [(f'tests/{n}.py', KIT_AT, f'tools/w1/{n}.py') for n in W1]
     + [(f'tests/prompts/{p}.txt', KIT_AT, f'tools/w1/prompts/{p}.txt')
        for p in ('A0', 'A2_reconcile', 'adjudicate', 'adjudicate_full')]
@@ -80,9 +92,19 @@ FILES = (
     # analysis and the judging rules, the repeat launch, the cost, the fields code links to each record
     + [(f'statistics/{d}/{d}.py', CATLOG, f'paper/evidence/{d}_20261117/{d}.py')
        for d in ('sensitivity', 'stability', 'cost', 'linked_fields')]
+    # counts the paper prints from the frozen catalogue: values stored on a page image, and the reader model of the
+    # values, over the catalogue and over the paper's test's papers (both read only frozen or committed files)
+    + [('statistics/catalog_coverage/coverage.py', CATLOG, 'paper/evidence/catalog_coverage_20261118/coverage.py'),
+       ('statistics/reader_model/reader_model_test_papers.py', CATLOG,
+        'writing/research/test_case_switch_20261122/check_scripts/methods_b/reader_model_test_papers.py')]
+    # the census of the paper's test's papers, rebuilt from the plan's lists (the Methods' 1,663 to 1,261; the last
+    # step, to 1,257, is the test's arms.json, whose code was not kept)
+    + [('statistics/test_census/exposed_92b.py', CATLOG,
+        'writing/research/test_case_switch_20261122/check_scripts/phase4_numbers/exposed_92b.py')]
     + [(f'statistics/numbers/rederive/{n}.py', CATLOG, f'paper/evidence/rederive_20261101/{n}.py')
        for n in ('rd_lib', 'rd_L13_multiplier', 'rd_L32_closure', 'rd_L46_brenda', 'rd_C56_origin')]
-    # the figures and Extended Data
+    # the figures and Extended Data as copied before the paper's test changed (analysis/README.md says which of them
+    # still serve the paper)
     + [('figures/lean.py', CATLOG, 'writing/figures/lean.py')]
     + [(f'figures/fig1/{n}.py', CATLOG, f'writing/fig1_v8/{n}.py') for n in ('build_fig1_v8', 'check_style_v8')]
     + [('figures/fig1/catalogue_counts.py', CATLOG, 'writing/fig1_v8/ref/catalogue_counts.py')]
@@ -103,12 +125,48 @@ FILES = (
        ('figures/fig4/evidence/r03_error_ledger.py', CATLOG, 'paper/evidence/rethink_20261101/r03_error_ledger.py')]
     + [(f'figures/extended_data/{d}/build.py', CATLOG, f'writing/figures/extended_data/{d}/build.py')
        for d in ('known_traps', 'rules_reach', 'enzyextract_runs')]
-    # the Supplementary Tables
+    # the Supplementary Tables and Data
     # (not plain_words.tsv: the per-value plain cells agents wrote for Supplementary Tables 1-4 are agent output)
     + [(f'supplementary/{n}', CATLOG, f'writing/supplementary/{n}')
-       for n in ('build_supplementary.py', 'guides.tsv', 's1_heads.tsv', 's1_codes.tsv')]
+       for n in ('build_supplementary.py', 'guides.tsv', 's1_heads.tsv', 's1_codes.tsv',
+                 'build_supp_data_2_catalogue.py', 'build_supp_data_3.py', 'build_data4_review_audits.py')]
     + [(f'supplementary/agent_cases/{n}.py', CATLOG, f'paper/evidence/agent_highlights_20261028/case_data/{n}.py')
        for n in ('extract', 'build')]
+    # the paper's test: CatLog against Opus 5.5 given CatLog's main rules, Opus 5.5 given a two-line request and
+    # EnzyExtract's released database, on the papers people reviewed. Its scorers, power simulation and the analyses the
+    # paper reports (the people's check: its draw, score and count by kind; the first reading against EnzyExtract;
+    # Fig. 3's numbers; the two independent recounts), the instructions its readings and judges followed, and the format
+    # check its first reading ran (in the kit's papers/; build.py pins its sha256). Not: its session runner
+    # (run_sessions.py, which holds the authors' machine and account set-up; build_basic.py and
+    # run/plain_vs_enzyextract_* import it), the runs' session management (corrections of audit findings, recovery of
+    # unrecorded judges, the text-only try), the rule added after the result that left the paper (run/fair_rule_*), the
+    # same-values comparison the paper dropped (run/fig3_same_values_*), the two people's workbooks
+    # (run/people_check_build_*). How its plan changed, every value with how it was decided and its verdict, and the
+    # numbers people looked up go with the paper as Supplementary Data 3; the sessions' records stay with the authors
+    + [(f'three_way_test/{n}', CATLOG, f'{TW}/{n}')
+       for n in ('build.py', 'build_basic.py', 'power.py', 'plain_prompt.txt', 'basic_prompt.txt', 'judge_prompt.md',
+                 'judge_prompt_two.md', 'recount_a/recount.py', 'recount_b/recount.py')]
+    + [(f'three_way_test/run/{n}.py', CATLOG, f'{TW}/run/{n}.py')
+       for n in ('people_check_20261127', 'people_check_score_20261127', 'people_check_by_kind_20261201',
+                 'plain_vs_enzyextract_20261127', 'fig3_numbers_20261130')]
+    + [('three_way_test/check_rows.py', KIT, 'papers/check_rows.py')]
+    # the figures as the paper numbers them now (writing/manuscript/assemble.py): Fig. 2 (a to e are the pixels of
+    # build_fig3_v2.py's picture, f and g are drawn here), Fig. 3, Fig. 4 with the module it imports, Fig. 5, Extended
+    # Data Figs 1 and 2, and the steps that count their inputs: the site-derived counts at the freeze (data/, with the
+    # run script's last step, which sets them beside the live website's), Fig. 2f's recount, Fig. 4a's kinds of error
+    # and relations, Fig. 5's pairs
+    + [(f'figures/site_derived/{n}', CATLOG, f'{SITE}/{n}')
+       for n in ('fig2f_databases/build_fig2f.py', 'fig2f_databases/build_fig2_preview.py',
+                 'fig2f_databases/recount.py', 'fig4_designs/final/build.py', 'fig4_errors/build_fig4_preview.py',
+                 'fig4_errors/build_fig4_errors.py', 'fig4_errors/removals.py', 'fig4_errors/kinds.py',
+                 'fig4_combined/count_relations.py', 'fig4_checks/split_all.py', 'fig5_values/build_fig5.py',
+                 'fig5_values/pairs.py', 'ed_conditions/build_ed_conditions.py', 'data/run_freeze.sh',
+                 'data/catlog_errors_freeze.py', 'data/site_rows_freeze.py', 'data/overview_freeze.py',
+                 'data/compare_live.py')]
+    + [(f'figures/comparisons/reviewed/{n}', CATLOG, f'writing/figures/comparisons/reviewed/{n}')
+       for n in ('build_judging.py', 'fig3_designs/v3_final/build.py')]
+    # the source data of the figures with graphs
+    + [('source_data/make_source_data.py', CATLOG, 'writing/handoff_build/make_source_data.py')]
 )
 FILES = [(DEST + here, root, there) for here, root, there in FILES]
 
@@ -118,11 +176,33 @@ A = lambda p: DEST + p  # noqa: E731
 TESTS = A('tests/test_w1.py')
 CAT_FOLDER, KIT_FOLDER = '<the CatLog folder>', '<the kit folder>'
 lit = S.lit
+
+
+def reworded(words, lead='# '):
+    """The replacement for a quote: group 1 is its line up to the quote, group 2 the rest of the paragraph after it
+    (the following lines start with `lead`). The quote becomes `words`, and the paragraph is wrapped again at 120
+    characters, every line starting with `lead`."""
+    def repl(m):
+        text = m.group(1)[len(lead):] + words + m.group(2).replace('\n' + lead, ' ')
+        return '\n'.join(lead + line for line in textwrap.wrap(text, 120 - len(lead), break_long_words=False,
+                                                               break_on_hyphens=False))
+    return repl
+
 RULES = [
     # the one scratch folder of an agent session a script names (the reprint sweep's collect step read it once)
     S.Rule(A('statistics/reprint_sweep/build.py'),
            r"/private/tmp/claude-\d+/-[U]sers-[A-Za-z0-9_]+-Documents-catlog-v2/[0-9a-f-]{36}/scratchpad",
            '<the scratch folder of the session that ran the sweep>', 1, 'reprint sweep: the session scratch folder'),
+    # the site-derived figures' run script sets two folders unquoted: quoted first, so that each placeholder below
+    # stays one shell word (bash -n)
+    S.Rule(A('figures/site_derived/data/run_freeze.sh'),
+           r'^(MAIN|OLD)=(' + HOME + r'/Documents/(?:catlog-v2|realkcat))$',
+           lambda m: f"{m.group(1)}='{m.group(2)}'", 2, 'site-derived run script: its two folders quoted'),
+    # the temp folder of the authors' Claude Code sessions is named after their user id: the same run script makes its
+    # worktree there (the placeholder quoted, one shell word)
+    S.Rule(A('figures/site_derived/data/run_freeze.sh'), r'^WT=/private/tmp/claude-\d+(/[\w./-]+)$',
+           lambda m: f"WT='<the session temp folder>{m.group(1)}'", 1,
+           'site-derived run script: the session temp folder'),
     # the authors' folders, written as absolute paths
     S.Rule(A('*'), HOME + '/Documents/catlog-eval/w1', '<the first layout of the kit folder>', None,
            'the first layout'),
@@ -152,12 +232,59 @@ RULES = [
     # tools/human_review.py); the pattern takes any three-letter word there, so that it does not spell the pronoun
     S.Rule(A('figures/fig1/build_fig1_v8.py'), r'(reviewer approved (?:them )?in )\w{3}( copy)',
            lambda m: m.group(1) + 'their' + m.group(2), 2, "Fig. 1: no reviewer's pronoun"),
+    # ... nor the owner's (in two of Fig. 2's builders): 'their'
+    S.Rule([A('figures/fig3/build_fig3_v2.py'), A('figures/site_derived/fig2f_databases/build_fig2_preview.py')],
+           r'(in more of )\w{3}( palette)', lambda m: m.group(1) + 'their' + m.group(2), 2,
+           "Fig. 2's builders: no pronoun for the owner"),
+    # the owner's words, where two scripts quote the authors' chat, become a short neutral account of what was asked
+    # (the patterns take each place, not the words): Fig. 3's numbers say, as the paper does, that the rule Fig. 3 shows
+    # was chosen after the results; Extended Data Fig. 1's build says what each of four instructions asked
+    S.Rule(A('three_way_test/run/fig3_numbers_20261130.py'),
+           r'^()The owner, 30 November 2026, on a Fig\. 3 table\b(?s:.+?)"\. Fig\. 3 therefore shows the((?:\n.+)*)$',
+           reworded('Fig. 3 shows, by a choice made after the results as the paper says, the', lead=''), 1,
+           "Fig. 3's numbers: the owner's words in its docstring"),
+    S.Rule(A('figures/comparisons/reviewed/build_judging.py'),
+           r'^(# 30 Nov 2026, the key in plain words )\(the owner: "[^"]*"\)(.*)$',
+           reworded('(the owner asked for plain labels, with no in-house terms)'), 1,
+           "Extended Data Fig. 1: the owner's words on its key"),
+    S.Rule(A('figures/comparisons/reviewed/build_judging.py'),
+           r'^(# The same night, four groups instead of six )\(the owner: "[^"]*"\)(.*(?:\n# .*)*)$',
+           reworded("(the owner asked again for plain words, with all the studies treated as the paper's own)"), 1,
+           "Extended Data Fig. 1: the owner's words on its four groups"),
+    S.Rule(A('figures/comparisons/reviewed/build_judging.py'),
+           r'''^(# 30 Nov 2026, c no longer draws the earlier test's verdicts )'''
+           r'''\(the owner: "[^"]*"\)(.*(?:\n# .*)*)$''',
+           reworded("(the owner: all the studies are the paper's own)"), 1,
+           "Extended Data Fig. 1: the owner's words on panel c"),
+    S.Rule(A('figures/comparisons/reviewed/build_judging.py'),
+           r'^(# 30 Nov 2026, the art names no judging model )\(the owner: "[^"]*"\)(.*(?:\n# .*)*)$',
+           reworded('(the owner asked that the judging models be named once, in the Methods, not in the art)'), 1,
+           "Extended Data Fig. 1: the owner's words on the judging models"),
     # the sessions' deny list names the authors' claude.ai connectors by their ids: those ids stay out
     S.Rule(A('tests/w1_setup.py'), r'mcp__[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
            'mcp__<connector id>', 5, "kit setup: the authors' connector ids"),
     # the kit's tests use made-up home folders; no /[U]sers/ path stays (as sync_from_catlog.py does for its tests)
     S.Rule(TESTS, r"/[U]sers/([sx])(?=[/'\s])", lambda m: '/home/' + m.group(1), 55, 'kit tests: made-up home folders'),
     S.Rule(TESTS, r'-[U]sers-([xy])(?=[-/])', lambda m: '-home-' + m.group(1), 9, 'kit tests: their session folders'),
+    # local-path tests that spell a home folder are written with /[U]sers/, the same test (as the sync scripts write
+    # theirs), so that no machine path stays: a regex's alternative, and a substring test as the equivalent re.search
+    S.Rule(A('figures/site_derived/fig5_values/pairs.py'), r'\(\?:/[U]sers/\[', '(?:/[U]sers/[', 1,
+           "Fig. 5 pairs: its local-path pattern"),
+    S.Rule(A('supplementary/build_supp_data_2_catalogue.py'), r"'/[U]sers/' in (joined|readme)\b",
+           lambda m: f"re.search(r'/[U]sers/', {m.group(1)})", 2, 'Supplementary Data 2: its local-path tests'),
+    # the folder of the files that go with the paper is named after a person (not 'handoff_build', this folder's source)
+    S.Rule([A('supplementary/build_supp_data_2_catalogue.py'), A('supplementary/build_supp_data_3.py'),
+            A('supplementary/build_data4_review_audits.py'), A('source_data/make_source_data.py')],
+           r'handoff_(?!build\b)[a-z]+', '<the folder of the paper files>', 8, 'the folder of the paper files'),
+    # the people's check draw: the hand check whose package helpers it imports has a folder named after a person, and
+    # the running count of one person's numbers is named after that person's initials (it becomes 'given'); the
+    # patterns take the place, not the letters, so that they spell no name
+    S.Rule(A('three_way_test/run/people_check_20261127.py'),
+           r'(?<=accuracy_check_20261114/)[a-z]+(?=/build_package\.py)', '<the hand check folder>', 1,
+           "people's check draw: the hand check's folder"),
+    S.Rule(A('three_way_test/run/people_check_20261127.py'),
+           r'(?<=total, )[a-z]{2}(?= = len\()|(?<=if )[a-z]{2}(?= \+ per\[p\] <=)|(?<=person\[p\], )[a-z]{2}(?= = )'
+           r'|(?<=, )[a-z]{2}(?= \+ per\[p\]$)', 'given', 4, "people's check draw: a count named after a person"),
 ]
 
 # ---------- checks ----------
@@ -250,7 +377,7 @@ def managed(dest):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--catlog', required=True, help="the authors' CatLog folder")
-    ap.add_argument('--kit', required=True, help='the folder the two tests ran in')
+    ap.add_argument('--kit', required=True, help='the kit folder, where two tests were run while CatLog was built')
     ap.add_argument('--names', default='', help='private file of name<TAB>label lines; never in this repository')
     ap.add_argument('--dest', default=str(HERE), help='where to write (default: the folder of this script)')
     ap.add_argument('--check', action='store_true', help='apply and check everything, write nothing')

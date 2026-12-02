@@ -1,16 +1,23 @@
-# The paper's tests: plans and records
+# Tests run while CatLog was built: plans and records
 
-Each of the paper's tests that had a plan has it here, exactly as committed before any result, with the commits that
-fixed and amended it and the time of its first result. Beside each plan are the test's records: both sides' stored
-values, every claim the judges ruled on and every verdict, the planted errors, the papers and why any left, the keys of
-which reading was whose, the scorers' reports and, for the EnzyExtract comparisons, the corrected scores. The scorers
-that `analysis/` does not hold are here too.
+These tests were run while CatLog was built. The paper does not report them, but for one check of its judges: on 41
+papers that the test on 300 random papers (`enzyextract_broad/`) had also judged, the paper's judges gave that test's
+verdict for 531 of 532 values (the Methods; `../analysis/three_way_test/build.py` computes it). The paper's test, on the
+papers people reviewed, is not in this folder: its code is in `../analysis/three_way_test/`; how its plan changed,
+every value with how it was decided and its verdict, and the numbers people looked up go with the paper as
+Supplementary Data 3, and its sessions' records stay with the authors.
+
+Each test here that had a plan has it, exactly as committed before any result, with the commits that fixed and amended
+it and the time of its first result. Beside each plan are the test's records: both sides' stored values, every claim
+the judges ruled on and every verdict, the planted errors, the papers and why any left, the keys of which reading was
+whose, the scorers' reports and, for the EnzyExtract comparisons, the corrected scores. The scorers that `analysis/`
+does not hold are here too.
 
 The folders keep the names the tests had while they ran (the locked, random and broad tests), because the records'
 own fields, the scripts in `analysis/` and the authors' repository use those names and links point to the folders. The
-table gives each folder's test by its name in the paper.
+table names each folder's test in plain words.
 
-| Folder | The paper's test | Plan committed | Changed before the first result | First session or judge | First result committed |
+| Folder | The test | Plan committed | Changed before the first result | First session or judge | First result committed |
 | --- | --- | --- | --- | --- | --- |
 | `locked_test/` | **The test on 83 unread papers**, registered: papers neither side had read; CatLog, frozen and running only Read, Convert, Verify and Check, against one plain reading by the same model; judges not told which side stored a value | 708f4b3, 10 Nov 2026 16:31:03 | 86d1eb5 (11 Nov 04:03:44), 91d6ad9 (10:27:24), 8bfc6be (11:58:30), each appended to the plan's record | 10 Nov 16:31:27 | ae74b6a, 11 Nov 12:56:20 |
 | `locked_test_stage2/` | **Its second stage**, registered: CatLog, the plain reading and EnzyExtract's runs and database against EnzyExtract's manual curation on 79 of those papers | 41d125f, 11 Nov 14:36:53 | none (its scorer was committed at 4799407, 15:04:54) | no agent: code only | 53f737e, 11 Nov 15:08:00 |
@@ -70,7 +77,8 @@ that the test on 83 unread papers drew.
   it must not see) is summarised in the scorers' reports.
 - **The code reviews and notes** written while the tests' kit was built (the `review/` folder of the test on 83 unread
   papers), the writing notes, and the post hoc re-checks of the 34 values of CatLog judged wrong in that test.
-- **One person's blinded check** of the wrong values (Table 1, footnote 5), which belongs with that person's sheet.
+- **One person's blinded check** of the wrong values (footnote 5 of a draft's Table 1), which belongs with that
+  person's sheet.
 - The person-anchored comparison's post hoc checks (an independent recount, a fairness check, sensitivity analyses) and
   the independent recounts of the corrected scores of the test on 300 random papers and of the second stage: kept by
   the authors.

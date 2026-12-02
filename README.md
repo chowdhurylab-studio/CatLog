@@ -58,10 +58,10 @@ scientific rules are in `prompts/`.
 below and also files downloads, runs an audit when one is due and fetches open-access supplements; some of its steps
 point to the authors' notes, which are not included.
 
-The workflows here are the saved, recurring ones and the sweeps that changed the catalogue. Some one-off checks the
-paper's supplementary notes describe (the two agents that check a value a reviewer disputed, the check of values with
-a not-detected cue, the checks of joined records, the checks of reviewer-approved values CatLog lacked) ran from task
-texts kept only in the agents' logs, which the authors archive.
+The workflows here are the saved, recurring ones and the sweeps that changed the catalogue. Some one-off checks of the
+catalogue (the two agents that check a value a reviewer disputed, the check of values with a not-detected cue, the
+checks of joined records, the checks of reviewer-approved values CatLog lacked) ran from task texts kept only in the
+agents' logs, which the authors archive.
 
 ## What is here
 
@@ -79,10 +79,11 @@ texts kept only in the agents' logs, which the authors archive.
 - `config.json`: the queue's source lists and reading order.
 - `.claude/settings.example.json`: permissions for the agents (see "Install").
 - `analysis/`: the paper's analysis code (see "The paper's analysis code").
-- `tests/`: the paper's tests, each test's plan exactly as committed before its first result (with the commit and its
-  time), and every test's records: both sides' stored values, every claim the judges ruled on and every verdict, the
-  planted errors, the papers and why any left, the keys of which reading was whose and the scores (see "The tests'
-  plans and records").
+- `tests/`: tests run while CatLog was built, which the paper does not report apart from one check of its judges (see
+  "The tests' plans and records"): each test's plan exactly as committed before its first result (with the commit and
+  its time), and every test's records: both sides' stored values, every claim the judges ruled on and every verdict,
+  the planted errors, the papers and why any left, the keys of which reading was whose and the scores. The paper's own
+  test has its code in `analysis/three_way_test/`.
 - `sync_from_catlog.py`: how this copy is made, `sync_analysis.py`: how `analysis/` is made, and `sync_tests.py`: how
   `tests/` is made (see the end).
 
@@ -211,20 +212,29 @@ are, but they need the earlier system (`REALKCAT_DIR`).
 
 ## The paper's analysis code
 
-`analysis/` holds the code behind the paper's results: the two tests (the plain reading's runner, CatLog's run in a
-frozen copy, the judges, the audits of every session and the scoring), the statistics, and the builders of every figure,
-Extended Data item and Supplementary Table. `analysis/README.md` says which script makes each item, what it reads, the
-command that ran it, and what was left out. The catalogue frozen for the paper is not in this repository, and the tests'
-records are in `tests/` as tables rather than the files the scripts read, so the scripts show how each result was made
-rather than remake it from here. `sync_analysis.py` copies them from the authors' folders (the tests' kit as committed
-at the commit the report of the test on 83 unread papers ran at) by fixed rules for paths, e-mail addresses and names,
-as `sync_from_catlog.py` makes this copy.
+`analysis/` holds the code behind the paper's results: the paper's test (CatLog against Opus 5.5 with CatLog's rules,
+Opus 5.5 given a two-line request and EnzyExtract's released database, on the papers people reviewed: the readings'
+jobs, the judges' tasks, the scoring, the people's check and the two independent recounts; its session runner stays with
+the authors), the statistics, and the builders of every figure, Extended Data item, Supplementary Table and
+Supplementary Data file and of the source data. `analysis/README.md` says which script makes each item, what it reads,
+the command that ran it, and what was left out. It also keeps the code of two tests run while CatLog was built, not
+reported in the paper, and the builders of items the paper no longer holds, marked as such. The catalogue frozen for the
+paper and the test's records are not in this repository: how the test's plan changed, every value with how it was
+decided and its verdict, and the numbers people looked up go with the paper as Supplementary Data 3, and the records of
+the test's sessions stay with the authors. So the scripts show how each result was made rather than remake it from here.
+`sync_analysis.py` copies them from the authors' folders by fixed rules for paths, e-mail addresses and names, as
+`sync_from_catlog.py` makes this copy.
 
 ## The tests' plans and records
 
-`tests/` has one folder per test, under the name the test had while it ran: `locked_test/` is the test on 83 unread
-papers and `locked_test_stage2/` its second stage (with that stage's page check of every disputed value), both
-registered; `enzyextract_broad/` is the test on 300 random papers against EnzyExtract's released database, registered;
+`tests/` holds tests run while CatLog was built. The paper does not report them, but for one check of its judges: on
+41 papers that the test on 300 random papers had also judged, the paper's judges gave that test's verdict for 531 of
+532 values (the Methods; `analysis/three_way_test/build.py` computes it). The paper's own test has its code in
+`analysis/three_way_test/`; how its plan changed, every value with how it was decided and its verdict, and the numbers
+people looked up go with the paper as Supplementary Data 3, and its sessions' records stay with the authors. One
+folder per test, under the name the test had while it ran: `locked_test/` is the test on 83 unread papers and
+`locked_test_stage2/` its second stage (with that stage's page check of every disputed value), both registered;
+`enzyextract_broad/` is the test on 300 random papers against EnzyExtract's released database, registered;
 `people_anchored/` is the comparison against values people confirmed, planned before either source was scored; and
 `random_test/` is the test on 147 random papers, which was not registered. For each test with a plan it holds the plan
 as committed in the authors' repository before any result, the commits that fixed and amended it, and the time of its
@@ -278,8 +288,8 @@ rules: the contact e-mail and machine paths become the settings above, the workf
 It checks the result before writing anything, and it refuses to write into this repository while the next commit
 would carry a personal name or e-mail.
 
-`analysis/` is made the same way by `sync_analysis.py`, from the authors' CatLog folder and the folder the tests ran in
-(`analysis/README.md` lists the rules):
+`analysis/` is made the same way by `sync_analysis.py`, from the authors' CatLog folder and the folder where two tests
+were run while CatLog was built (`analysis/README.md` lists the rules):
 
     python3 -I -B sync_analysis.py --catlog <CatLog folder> --kit <kit folder> --names <private names file> [--check]
 

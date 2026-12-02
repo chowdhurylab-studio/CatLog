@@ -7,6 +7,10 @@
 
 It checks every line first (all 233 present, word limits, the found-by labels, words the brief forbids) and stops on
 a fault rather than fix it. Run: python3 -I -B paper/evidence/agent_highlights_20261028/case_data/build.py
+
+Since 29 November 2026 (the owner: "Yes, build it") both items carry people's reading of each case, from
+human_check/people_reading.tsv (written by human_check/scripts/people_reading.py from the frozen intake record; FREEZE.md,
+"People's reading per case"): the outcome for the 60 cases people read, "Not read by people." for the rest.
 """
 import csv
 import json
@@ -14,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path('<the CatLog folder>')
+ROOT = Path(__file__).resolve().parents[4]   # the checkout this script is in (a worktree builds its own files)
 CD = ROOT / 'paper/evidence/agent_highlights_20261028/case_data'
 MS = ROOT / 'writing/manuscript'
 LIMITS = {'where': 10, 'found': 35, 'databases': 20}
@@ -25,15 +29,56 @@ FORBIDDEN = re.compile(r'\b(slot|metric|bound|bounds|censored|provenance|prompts
                        r'catlog-batch|claude|opus|sonnet|the owner)\b|work/|\.json|wf_|agent-[0-9a-f]{6}|20\d\d-\d\d-\d\d|;',
                        re.I)
 KIND = {'Bound or not detected': 'Limit or not detected'}  # the one kind name that uses a project word
+DATED = re.compile(r'\b\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|'
+                   r'December)\b|\b(?:January|February|March|April|May|June|July|August|September|October|November|'
+                   r'December) \d{1,2}\b|\b\d{1,2}:\d{2}\b')   # a calendar date or a clock time (a paper's year is fine)
 COLUMNS = ['Case', 'Paper (PMID, or DOI where the paper has none)', 'Journal', 'Year', 'Kind', 'Where in the paper',
            'What the agent found', 'Found by', 'How the agent came to it', 'Checks (agents told to refute it)',
-           'Databases that list the caught number', 'Also in']
+           "People's reading", 'Databases that list the caught number', 'Also in']
+PEOPLE_FILE = ROOT / 'paper/evidence/agent_highlights_20261028/human_check/people_reading.tsv'
+PEOPLE_TOTALS = {'held': 42, 'cant_tell_only': 11, 'no': 6, 'unfinished': 1}   # FREEZE.md, "People's reading"
+PEOPLE_LIMIT = 30   # words in one people's-reading cell
+NOT_READ = 'Not read by people.'
+
+
+def people(cases):
+    """People's reading per case (human_check/people_reading.tsv), checked like the lines: every case known, the frozen
+    totals, the twelve of the table all read, word limit, no forbidden word or date, and never 'reader', the word this
+    sheet keeps for the reading agent."""
+    known = {c['case']: c for c in cases}
+    with open(PEOPLE_FILE, encoding='utf-8', newline='') as fh:
+        got = list(csv.DictReader(fh, delimiter='\t'))
+    out, faults = {}, []
+    for r in got:
+        case, text = int(r['case']), r['peoples_reading'].strip()
+        if case not in known or known[case]['pmid'] != r['pmid']:
+            faults.append(f'people: case {case} is not paper {r["pmid"]}')
+        if case in out:
+            faults.append(f'people: case {case} twice')
+        if not text or words(text) > PEOPLE_LIMIT:
+            faults.append(f'people: case {case} has {words(text)} words, limit {PEOPLE_LIMIT}')
+        bad = FORBIDDEN.search(text) or DATED.search(text) or re.search(r'\breaders?\b', text, re.I)
+        if bad:
+            faults.append(f'people: case {case} uses "{bad.group(0)}"')
+        out[case] = text
+    totals = {}
+    for r in got:
+        totals[r['outcome']] = totals.get(r['outcome'], 0) + 1
+    if totals != PEOPLE_TOTALS:
+        faults.append(f'people: outcomes {totals} are not the frozen totals {PEOPLE_TOTALS}')
+    unread = [c['main_table_row'] for c in cases if c['main_table_row'] and c['case'] not in out]
+    if unread:
+        faults.append(f'people: table rows {unread} have no reading')
+    if faults:
+        print('\n'.join(faults))
+        sys.exit(f'{len(faults)} faults in {PEOPLE_FILE.name}')
+    return out
 
 
 def numbered(text):
     """Put the Supplementary numbers from writing/manuscript/supp_numbers.json in place of their [[CHECK]] markers."""
     import json as _json
-    f = Path('<the CatLog folder>/writing/manuscript/supp_numbers.json')
+    f = ROOT / 'writing/manuscript/supp_numbers.json'
     nums = _json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
     for kind, key in (('Note', 'note'), ('Table', 'table'), ('Data', 'data')):
         n = str(nums.get(key) or '').strip()
@@ -101,17 +146,20 @@ def checks(c):
     return s
 
 
-def rows(cases, meta, lines):
+def rows(cases, meta, lines, ppl):
     for c in cases:
         x = lines[c['case']]
         paper = c['pmid'] if c['pmid'].isdigit() else meta[c['pmid']].get('doi', c['pmid'])
         yield [c['case'], paper, c['journal'], c['year'], KIND.get(c['kind'], c['kind']), x['where'].strip(),
-               x['found'].strip(), x['found_by'].strip(), c['how'], checks(c), x['databases'].strip(),
-               also_in(c)]
+               x['found'].strip(), x['found_by'].strip(), c['how'], checks(c), ppl.get(c['case'], NOT_READ),
+               x['databases'].strip(), also_in(c)]
 
 
-def write_data(cases, meta, lines):
-    data = list(rows(cases, meta, lines))
+def write_data(cases, meta, lines, ppl):
+    data = list(rows(cases, meta, lines, ppl))
+    dated = [s for s in README + [str(v) for r in data for v in r] if DATED.search(s)]
+    if dated:
+        sys.exit(f'a calendar date or clock time in what outside readers see: {dated[0][:120]!r}')
     with open(MS / 'supp_data_agent_cases.csv', 'w', newline='', encoding='utf-8-sig') as fh:
         w = csv.writer(fh)
         w.writerow(COLUMNS)
@@ -124,7 +172,7 @@ def write_data(cases, meta, lines):
     ws.append(COLUMNS)
     for r in data:
         ws.append(r)
-    widths = [6, 16, 22, 6, 30, 26, 70, 22, 22, 26, 40, 30]
+    widths = [6, 16, 22, 6, 30, 26, 70, 22, 22, 26, 36, 40, 30]
     for i, wdt in enumerate(widths):
         ws.column_dimensions[chr(65 + i)].width = wdt
     for cell in ws[1]:
@@ -146,9 +194,10 @@ def write_data(cases, meta, lines):
 
 README = [
     'Supplementary Data [number to give]. Agent cases',
-    'Frozen on 16 November 2026. The cases were checked against their papers between 28 October and 6 November 2026, '
-    'and since 6 November no stored value of these 233 papers has changed. CatLog and its website keep growing, so a '
-    'later reading of one of these papers may add values; this sheet does not change.',
+    # no calendar dates in what outside readers see (consistency read of 20 Nov 2026, R5); FREEZE.md keeps the dates
+    'Frozen for the paper. The cases were checked against their papers before the catalogue was frozen for this study, '
+    'and no stored value of these 233 papers has changed since. CatLog and its website keep growing, so a later reading of one of these '
+    'papers may add values; this sheet does not change.',
     'One row for each of the 233 agent cases that held of the 234 checked against their papers. A case is a moment when an agent, reading or checking a paper, found that the paper, CatLog\'s copy '
     'of it or a database\'s copy of its values was wrong or unclear about a value, or did more than its instructions '
     'asked to settle one.',
@@ -165,13 +214,21 @@ README = [
     '(a code check raised it and the agent confirmed), or an earlier agent proposed it.',
     'Checks: the verdicts of the agents told to refute the case against its paper. "With corrections": the case held '
     'with details corrected, and this sheet gives the corrected version.',
+    # people's reading per case (the owner, 29 Nov 2026: "Yes, build it"; FREEZE.md, "People's reading per case")
+    'People\'s reading: people read 60 of the 233 cases against their papers: the twelve of Supplementary Table [number '
+    'to give], two that had been among them, 36 drawn at random and 10 more that the agents who picked the twelve had '
+    'most often judged hard to check. For each case a person answered Yes, No or Can\'t tell to two '
+    'questions: does the paper show what the case says it prints, and does it show what settles the case? What the '
+    'databases list was not asked. Upheld: everyone who read the case answered Yes to both. Two agents checked each No '
+    'against its paper, and a third where they split. Of the 60, 42 were upheld, 11 drew only a Can\'t tell, 6 a No '
+    'and 1 was left unanswered.',
     'Databases: which databases (BRENDA, SABIO-RK, OED, SKiD, STRENDA DB, UniProt) list the number the agent caught, '
     'as matched by code to the same paper and quantity within 1%.',
     'Also in: the twelve cases of Supplementary Table [number to give].',
 ]
 
 
-def write_table(cases, meta, lines):
+def write_table(cases, meta, lines, ppl):
     twelve = sorted((c for c in cases if c['main_table_row']), key=lambda c: c['main_table_row'])
     out = [
         '# Supplementary Table [[CHECK: the number to give]]. Twelve agent cases',
@@ -185,14 +242,20 @@ def write_table(cases, meta, lines):
         'paper/evidence/agent_highlights_20261028/LOG.md#2026-10-30 08:35 (the rule written first; own reasoning, the agent blind) ; '
         'as of 2026-11-06 ; judged by agents ; refresh: no -->',
         '',
-        '| Row | Paper | Kind | What the agent found | Databases that list the caught number |',
-        '|---|---|---|---|---|',
+        'People read all twelve against their papers. Upheld means that everyone who read a case found in the paper '
+        'both what the case says it prints and what settles it. '
+        '<!-- src: paper/evidence/agent_highlights_20261028/human_check/people_reading.tsv (from human_check/results/intake.json '
+        'and the checks of each No, human_check/scripts/people_reading.py) ; FREEZE.md#People\'s reading per case ; '
+        'as of 2026-11-14 ; reviewers\' verdicts / judged by agents ; refresh: no -->',
+        '',
+        '| Row | Paper | Kind | What the agent found | Databases that list the caught number | People\'s reading |',
+        '|---|---|---|---|---|---|',
     ]
     for c in twelve:
         x = lines[c['case']]
         paper = f'{c["pmid"]}, {c["journal"]} {c["year"]}'
         cells = [str(c['main_table_row']), paper, KIND.get(c['kind'], c['kind']), x['found'].strip(),
-                 x['databases'].strip()]
+                 x['databases'].strip(), ppl[c['case']]]
         out.append('| ' + ' | '.join(s.replace('|', '/') for s in cells) + ' |')
     (MS / 'supp_table_agent_cases.md').write_text(numbered('\n'.join(out) + '\n'), encoding='utf-8')
     return len(twelve)
@@ -200,6 +263,7 @@ def write_table(cases, meta, lines):
 
 if __name__ == '__main__':
     cases, meta, lines = load()
-    n = write_data(cases, meta, lines)
-    t = write_table(cases, meta, lines)
+    ppl = people(cases)
+    n = write_data(cases, meta, lines, ppl)
+    t = write_table(cases, meta, lines, ppl)
     print(f'wrote writing/manuscript/supp_data_agent_cases.xlsx and .csv ({n} cases) and supp_table_agent_cases.md ({t} rows)')

@@ -379,6 +379,19 @@ the pile and b's cylinder 31.5 pt tall (the structure had 0.6-0.7 mm to its cell
 the card, so b keeps its height. The legend draft follows (the freezes as sources, Fig. 4a's split of the rules, the
 padlock's papers, 'an agent drafts it and an author approves it', the PDB route, the code sign). Look, layout, fonts
 and colours are otherwise as approved; no .ai or PDF is made here.
+REBUILD (29 Nov 2026; writing/research/test_case_switch_20261122/REBUILD_PLAN.md, decision 1 and its critic's E4; the
+owner, 28 Nov: "Yes, go ahead"). The paper's comparison is now the test on the papers people reviewed (Fig. 3), so b's
+second line counts that test's papers, beside a's People icon in place of the padlock: '1,257 reviewed, in the test'.
+The plan's longer form, '1,257 reviewed papers in the test', stopped this build (b's two black arrows 6.37 pt long,
+under a's 10 pt), so the line takes the plan's shorter form. The count is the people_reviewed arm of the test's
+arms.json (as registered before any reading), asserted against the test's RESULTS.md, the papers read at the freeze and
+the review freeze that a's People box counts. The legend draft follows the line and the paper's numbering
+(Supplementary Table 1 for 4, Fig. 4b for 4a, Fig. 2g for 3g). The papers kept aside for the earlier locked test stay
+aside (decision 7) and keep their asserts in facts(); the art and the legend draft no longer name them. The undrawn
+asserts on the known-trap test, an earlier test no longer in the paper, are gone (their files are untouched). The new
+line is 4.2 pt shorter than the padlock's, and b's two black arrows take the slack as before (14.24 to 16.31 pt each),
+so the record card, its six sources and their code boxes stand 2.07 pt further left and the trail's words 1.04 pt; a,
+c, the key and b's cylinder and its words are as they were.
 Facts: every number drawn is a value of F from facts(), asserted against its file. Reads the repository only (git only
 to read the freeze's tag); writes OUT + '_preview.png' (here fig1_v8_preview.png) and the legend draft into this folder,
 and the SVG to FIG1_SVG_OUT (never the repository) when that is set. While the working tree's catalogue files differ
@@ -803,12 +816,13 @@ def facts():
     # FINAL PASS check (16 Nov): in the paper as it stands the database checks' verdicts are Fig. 3g (Fig. 4 is
     # co-learning; paper/manuscript/legends.md, whose 'Fig. 4 | Most database misreadings' this line read until now, is
     # the old drafts' numbering). Fig. 3's README counts them at the freeze, and most are the database's number wrong
-    # (misread, or the paper's misprint copied), as the legend says
+    # (misread, or the paper's misprint copied), as the legend says. REBUILD (29 Nov): in the figure order of 17 November
+    # the figure of that README is the paper's Fig. 2, so the legend draft cites Fig. 2g (the critic of the rebuild, E4)
     f3g_ = re.search(r'^\| g Database values that differ \| the approved picture, at the freeze: ([\d,]+) database values '
                      r'in [\d,]+ papers, .*?\(misread ([\d,]+), copied a misprint ([\d,]+), both right ([\d,]+), the paper '
                      r'does not decide ([\d,]+), CatLog wrong ([\d,]+)\) \|', txt('writing', 'figures', 'fig3', 'v2', 'README.md'),
                      re.M)
-    assert f3g_, 'Fig. 3g counts the database checks\' verdicts'
+    assert f3g_, 'Fig. 2g (fig3/v2\'s panel g) counts the database checks\' verdicts'
     n3g_ = [int(v_.replace(',', '')) for v_ in f3g_.groups()]
     assert n3g_[0] == sum(n3g_[1:]) and 2 * (n3g_[1] + n3g_[2]) > n3g_[0], n3g_
     S['db_errors'] = ('prompts/dbcheck.md ("You never change a value"; `corrected`: the database number is wrong); '
@@ -889,7 +903,10 @@ def facts():
     # The recount needs the freeze's grouping code: while catlog.py is the tag's (it is on 16 Nov), the records are
     # grouped here and must equal the freeze's count; once a later change moves catlog.py, the drawn count stays the
     # freeze's, which this build and the freeze's own status checked, and the build says it did not regroup
-    assert CJ['grouping_code_commit'] == git_('log', '-1', '--format=%h', CK, '--', 'catlog.py'), 'the freeze names its grouping code'
+    # 20 Nov 2026: by prefix of the full hash, since git's short form grows with the repository (the freeze wrote
+    # 0d2f851; git now prints 0d2f8511 for the same commit, which stopped this build before it drew anything)
+    assert len(CJ['grouping_code_commit']) >= 7 and git_('log', '-1', '--format=%H', CK, '--', 'catlog.py').startswith(
+        CJ['grouping_code_commit']), 'the freeze names its grouping code'
     if subprocess.run(['git', '-C', ROOT, 'diff', '--quiet', CK, '--', 'catlog.py'], env=GENV).returncode == 0:
         import pathlib
         rv_old = (catlog.REJECTED, catlog.BOUNDS)
@@ -987,7 +1004,25 @@ def facts():
     st_ck = collections.Counter(r['status'] for r in csv.DictReader(at_ck('papers.tsv'), delimiter='\t')
                                 if r['pmid'] not in read_ck)
     assert (st_ck['todo'] + st_ck['needs_browser']) / sum(st_ck.values()) > 0.99 and st_ck['needs_browser'] > 0, st_ck
-    del read_ck, st_ck, locked_ck
+    # REBUILD (29 Nov 2026; REBUILD_PLAN.md decision 1): b's second line counts the papers of the test on the papers
+    # people reviewed, the paper's comparison (Fig. 3): the people_reviewed arm of the test's arms.json, as registered
+    # with its amendment before any reading (commit d1f2ac92), and the count the test's result names. Each of them was
+    # read at the freeze (an add line in the tag's log), so the line stands under the papers read; none is on the list
+    # kept aside for the earlier locked test (still asserted above and below, decision 7)
+    test_dir_ = ('writing', 'research', 'three_way_test_20261118')
+    test_raw_ = open(P(*test_dir_, 'arms.json'), 'rb').read()
+    assert test_raw_ == subprocess.run(['git', '-C', ROOT, 'show', 'd1f2ac92:' + '/'.join(test_dir_ + ('arms.json',))],
+                                       capture_output=True, check=True, env=GENV).stdout, 'the test\'s arms as registered'
+    test_ar_ = json.loads(test_raw_)['people_reviewed']
+    test_p_ = set(test_ar_['papers'])
+    assert len(test_p_) == len(test_ar_['papers']) == test_ar_['counts']['papers'] == sum(test_ar_['counts']['pages'].values()), \
+        test_ar_['counts']
+    assert test_p_ <= read_ck and not test_p_ & locked_ck, (len(test_p_ - read_ck), len(test_p_ & locked_ck))
+    assert f"of the {len(test_p_):,} papers people reviewed" in re.sub(r'\s+', ' ', txt(*test_dir_, 'RESULTS.md')), \
+        'the test\'s result names the same count'
+    F['test'] = dict(test_ar_['counts'], decisions_sha256=test_ar_['decisions_sha256'])
+    F['test_reviewed'] = f"{len(test_p_):,}"
+    del read_ck, st_ck, locked_ck, test_dir_, test_raw_, test_ar_
     del ck_b, changes, pm_ck
     # ---- d: the learning loop, recomputed from the failure taxonomy and matched to its numbers file
     J = json.load(open(P('paper', 'figures', 'method_overview', 'v5', 'taxonomy_numbers.json'), encoding='utf-8'))
@@ -1191,7 +1226,16 @@ def facts():
                    f'or stand-in id and {len(by_doi_):,} by DOI alone in the review file, and {n_found:,} more that only the '
                    f'{n_unnamed:,} records with no paper named there come from (writing/fig1_v8/ref/'
                    'review_papers_recovered.tsv: two independent routes for each)')
-    del dec, rev, hrows_, hsum_, one_, basis_, nopaper_, said_, src_, has_, not_, by_pmid_, by_doi_, unnamed_, rec_, found_
+    # REBUILD (29 Nov): the test's papers were reviewed in this same review: its arms name the frozen review file by its
+    # sha256, and every one of its papers is a paper of the records this box counts
+    assert F['test']['decisions_sha256'] == rv_in['human_review/decisions.jsonl'] and test_p_ <= by_pmid_, \
+        ('the test\'s papers are papers of the review frozen for the paper', len(test_p_ - by_pmid_))
+    S['test'] = ('writing/research/three_way_test_20261118/arms.json (as registered with the amendment d1f2ac92, before any '
+                 f"reading): people_reviewed, {F['test_reviewed']} papers (present page {F['test']['pages']['present']:,}, "
+                 f"older {F['test']['pages']['older']:,}); its RESULTS.md 'of the {F['test_reviewed']} papers people "
+                 "reviewed'; each with an add line in the freeze tag's log.tsv and none in its sources/holdout_locked.txt; "
+                 "the arms' decisions_sha256 is the review freeze's decisions.jsonl, and each paper is one of its records' papers")
+    del dec, rev, hrows_, hsum_, one_, basis_, nopaper_, said_, src_, has_, not_, by_pmid_, by_doi_, unnamed_, rec_, found_, test_p_
     # S1: human_review/compare.tsv's buckets (4,214 / 139 / 440) are no longer asserted: nothing draws them, and the 7 Nov
     # ingest rebuilt the file (4,163 agree today), as the V1V4 checker dropped the agent-findings sentence before
     assert 'rejected: an audit, never an automatic drop' in hr and 'never change a v2' in hr
@@ -1900,24 +1944,20 @@ def facts():
               if r['pmid'] == '25658941' and r['metric'] == 'Km' and r['substrate'] == 'UTP' and float(r['value']) == 0.5}
     assert kmdb2_ == {'BRENDA', 'OED', 'UniProt'}, kmdb2_
     del kmdb2_
-    hc_ = [r for r in json.load(open(P('paper', 'evidence', 'hard_cases_20261102', 'summary.json'), encoding='utf-8'))
-           if r['pmid'] == '25658941']
-    assert len(hc_) == 1 and (hc_[0]['class_id'], hc_[0]['model'], hc_[0]['cells'], hc_[0]['trap'], hc_[0]['catlog_trap'],
-                              hc_[0]['catlog_first_fell_in']) == ('RA1', 'Opus 5.5', 4, 4, 0, False), hc_
-    f2b_ = txt('paper', 'figures', 'fig2_plain_vs_catlog', 'build_fig2.py')
-    assert 'hard_cases_20261102/summary.md' in f2b_ and "'RA1': 'Hill, Adair or K0.5 as Km'" in f2b_
+    # REBUILD (29 Nov; REBUILD_PLAN.md section 5.1: the undrawn known-trap asserts may go): this paper's line in the
+    # known-trap test (an earlier test, no longer in the paper) and that test's Fig. 2 build are no longer asserted; they
+    # were never drawn or written in the legend, and their files stay unedited as the test's records
     assert [r['status'] for r in csv.DictReader(open(P('papers.tsv'), encoding='utf-8'), delimiter='\t')
             if r['pmid'] == '25658941'] == ['done']
-    F['hill'] = dict(print='Km, Hill n = 2.2', cap='a Hill constant is not a Km', table='Table 1', n='2.2', n2='1.9',
-                     plain_cells=hc_[0]['trap'])
+    F['hill'] = dict(print='Km, Hill n = 2.2', cap='a Hill constant is not a Km', table='Table 1', n='2.2', n2='1.9')
     assert F['hill']['n'] in F['hill']['print']
     S['read_card'] = ('texts/25658941.txt Table 1 ("Km (mM) ... N (Hill)", "dTTP 0.09 0.06 43 503 2.2"; Discussion: '
                       '"non-Michaelis-Menten model and participate in positive cooperative binding"); prompts/read.md '
                       '(Hill constants are NOT Km or kcat, "even under a \'Km\'/\'apparent Km\' header"); catalog.jsonl '
                       'holds kcat 43 and 95 only (440679477253ba6a "Hill fit, n = 2.2"); work/25658941.read.json note; '
                       'taxonomy RA1 found "25658941 (Hill) ... wrong in old certified rows"; db_values.tsv BRENDA, OED, '
-                      'UniProt Km 0.09 mM dTTP; hard_cases_20261102/summary.json: plain Opus 5.5 stored 4 of 4 trap cells')
-    del t_h, t_hs, read_s, rh_, adds_h, rj_, kmdb_, hc_, f2b_
+                      'UniProt Km 0.09 mM dTTP')
+    del t_h, t_hs, read_s, rh_, adds_h, rj_, kmdb_
     # the papers the figure draws from: c's record (11106175) and b's four examples (X1: Convert 25528584 and Check
     # 14769870 in place of 41657244's '2.76E + 03' and 21455933's '378C'; facts_b2 checks them)
     F['pmids'] = ['11106175', '25528584', '14676218', '14769870', '25658941']
@@ -1972,7 +2012,7 @@ def facts():
     st4_ = [r for r in csv.DictReader(open(P('writing', 'figures', 'extended_data', 'rules_reach', 'rules_table.tsv'),
                                            encoding='utf-8'), delimiter='\t') if r['status'] == 'rule']
     assert collections.Counter(r['step'] for r in st4_) == by_step_ and {r['id'] for r in st4_} == {r['id'] for r in rl73_}, \
-        'Supplementary Table 4 counts the same rules by step'
+        'Supplementary Table 1 (4 until the rebuild of 29 Nov) counts the same rules by step'
     F['rules_drawn'] = {'Read': by_step_['Read'], 'Convert': by_step_['Convert'], 'Verify': by_step_['Verify'],
                         'Check': by_step_['Check'], 'Decide': by_step_['Database check']}
     F['rules_all'] = sum(F['rules_drawn'].values())
@@ -1993,12 +2033,13 @@ def facts():
     assert grp_4a == {'known': 25, 'code': 9, 'agents': 13, 'with': 21, 'people': 5}, grp_4a
     L4A = {'known': 'From checking databases against papers', 'code': 'Code checks', 'agents': 'Checking agents',
            'with': 'People with an agent', 'people': 'People'}
-    assert collections.Counter(r['Fig. 4a layer'] for r in st4_) == {L4A[k_]: v_ for k_, v_ in grp_4a.items()}, 'Supplementary Table 4 agrees'
+    assert collections.Counter(r['Fig. 4a layer'] for r in st4_) == {L4A[k_]: v_ for k_, v_ in grp_4a.items()}, \
+        'Supplementary Table 1 agrees (its column keeps the name of the old Fig. 4a, now Fig. 4b)'
     F['rules_4a'] = dict(grp_4a)
     S['rules_drawn'] = ("writing/figures/fig4/v2/evidence/rules/rules.csv status 'rule' (73) by rule_step: Read 16, Convert 12 "
                         "(10 on the list of 2 November and X1, X2 after it), Verify 7, Check 35, Database check 3 (Decide's foot); "
                         "taxonomy.tsv's 71 in the same steps; writing/figures/extended_data/rules_reach/rules_table.tsv "
-                        "(Supplementary Table 4) the same 73 by step; Fig. 4a's split 25 known + 48 learned (code checks 9, "
+                        "(Supplementary Table 1) the same 73 by step; Fig. 4b's split 25 known + 48 learned (code checks 9, "
                         "checking agents 13, people with an agent 21, people 5) from fig4/v2/evidence/learning/rules_by_papers.csv "
                         "and rules.csv as build_fig4_v2.py counts it")
     del rcsv_, st_all, rl73_, by_step_, st4_, lr_, grp_4a
@@ -2017,11 +2058,9 @@ def facts():
     # V1V4 checker: the counts of paper/04_agent_case_tables.md (the agent-highlights chat's checked findings) are no
     # longer drawn (d shows three errors, no numbers), and that chat is still editing the file: its uncommitted copy said
     # 162/52/94 at HEAD, 233/72/144 at 11:06 and 233/71/145 at 11:29 on 6 Nov, so a hard-coded sentence stopped the build
-    # twice. facts() checks what the art shows, so this undrawn assertion and its three values are left out
-    hc = re.sub(r'\s+', ' ', txt('paper', 'evidence', 'hard_cases_20261102', 'README.md'))
-    assert 'stored a trap value in 36 of the 51 of these papers it has read' in hc and 'its catalogue now in 8.' in hc
-    assert "CatLog's catalogue holds the trap value in 8 of the 51 papers it has read" in hc
-    F['trap_papers'], F['trap_first'], F['trap_now'] = 51, 36, 8
+    # twice. facts() checks what the art shows, so this undrawn assertion and its three values are left out.
+    # REBUILD (29 Nov; REBUILD_PLAN.md section 5.1): the known-trap test's counts (51 papers, 36 and 8), never drawn or
+    # used, are no longer asserted either; that test is no longer in the paper, and its README stays unedited
     # d (the owner, 5 Nov: errors "from a method or scientific perspective instead of numbers"): one error of each kind
     # (TAXONOMY.md: FA a wrong value reached the catalogue, FR a right value was refused or lost, PROC the process
     # failed), each a rule now; the wrong value is a judgment error, as the claim says (CLAIM_V2_20261102.md)
@@ -2236,7 +2275,10 @@ def facts():
     rd_ = re.sub(r'\s+', ' ', read)
     assert '`metric_note`: anything that applies to this one value only: `apparent`' in rd_ \
         and '`paper-declared approximate value`' in rd_ and '`per active site`' in rd_
-    assert "eff_src = 'printed' if eff is not None else ''" in cp_ and 'if eff is None and paired and kcat and km:' in cp_ \
+    # 20 Nov 2026: catlog.py's line gained 'and not no_derive' on 17 Nov (no kcat/Km worked out on a line whose
+    # kcat/Km a correction notice replaced), which keeps the fact drawn: derived only where the paper prints none
+    assert "eff_src = 'printed' if eff is not None else ''" in cp_ \
+        and re.search(r'if eff is None and paired and kcat and km( and not no_derive)?:', cp_) \
         and "'derived: kcat / Km of this measurement'" in cp_
     # page images are rendered from the paper's PDF, so they exist only where the paper came as a PDF: about half of the
     # papers read (the rest came as publisher XML)
@@ -2740,6 +2782,7 @@ facts_m2(F)
 class Fig:
     def __init__(self, w, h):
         self.W, self.H = w, h
+        self.TOP = 0.0                          # 22 Nov 2026: a band over the art (the colour key's), so nothing else moves
         self.groups, self.boxes, self.holders, self.arrows = [], [], {}, []
 
     def g(self, gid, items):
@@ -2893,22 +2936,24 @@ class Fig:
         return bad
 
     def clipped(self):
-        return [b[4] for b in self.boxes if b[0] < -0.01 or b[1] < -0.01 or b[2] > self.W + 0.01 or b[3] > self.H + 0.01]
+        return [b[4] for b in self.boxes if b[0] < -0.01 or b[1] < -self.TOP - 0.01 or b[2] > self.W + 0.01 or b[3] > self.H + 0.01]
 
     def svg(self):
         m = MARGIN
-        body = [f'<rect id="background" x="{f2(-m)}" y="{f2(-m)}" width="{f2(self.W + 2 * m)}" height="{f2(self.H + 2 * m)}" '
+        t = self.TOP
+        body = [f'<rect id="background" x="{f2(-m)}" y="{f2(-m - t)}" width="{f2(self.W + 2 * m)}" height="{f2(self.H + 2 * m + t)}" '
                 f'fill="#FFFFFF"/>']
         ids, cur = set(), None
         for gid, its in self.groups:            # v8: each panel one named group (an Illustrator layer), its pieces inside
-            pan = 'b' if gid == 'zoom lines' else 'd' if gid == 'zoom lines d' else \
+            pan = 'key' if gid == 'key' else 'b' if gid == 'zoom lines' else 'd' if gid == 'zoom lines d' else \
                 next(q for q in 'abcd' if gid.startswith((q + ' ', 'panel letter ' + q)))
             if pan != cur:
                 if cur:
                     body.append('</g>')
-                assert f'panel_{pan}' not in ids, pan
-                ids.add(f'panel_{pan}')
-                body.append(f'<g id="panel_{pan}">')
+                wrap = 'colour_key' if pan == 'key' else f'panel_{pan}'   # 22 Nov: the key is no panel's: a layer of its own
+                assert wrap not in ids, pan
+                ids.add(wrap)
+                body.append(f'<g id="{wrap}">')
                 cur = pan
             i = re.sub(r'[^A-Za-z0-9_\-]', '', gid.replace(' ', '_'))
             assert i not in ids, i
@@ -2917,7 +2962,7 @@ class Fig:
         body.append('</g>')
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
                f'width="{f2((self.W + 2 * m) / MM)}mm" '
-               f'height="{f2((self.H + 2 * m) / MM)}mm" viewBox="{f2(-m)} {f2(-m)} {f2(self.W + 2 * m)} {f2(self.H + 2 * m)}">'
+               f'height="{f2((self.H + 2 * m + t) / MM)}mm" viewBox="{f2(-m)} {f2(-m - t)} {f2(self.W + 2 * m)} {f2(self.H + 2 * m + t)}">'
                + '\n'.join(body) + '</svg>\n')
         # S1: one <image>, the structure picture of c's Linked row, embedded as PNG data (set aside for these checks)
         bare = re.sub(r'xlink:href="data:image/png;base64,[A-Za-z0-9+/=]+"', 'xlink:href=""', svg)
@@ -2932,7 +2977,7 @@ class Fig:
             (min(sizes), max(body_sizes), min(strokes), fams)
         self.stats = dict(text_objects=svg.count('<text'), groups=len(ids), min_font=min(sizes),
                           max_text_font=max(body_sizes), min_stroke=min(strokes), elements=svg.count('<'),
-                          size_mm=[round((self.W + 2 * m) / MM, 1), round((self.H + 2 * m) / MM, 1)])
+                          size_mm=[round((self.W + 2 * m) / MM, 1), round((self.H + 2 * m + t) / MM, 1)])
         return svg
 
 
@@ -3707,7 +3752,9 @@ YB = YCH + 5.7                             # FINAL PASS: the frame's foot 2.9 pt
 #                                            from the frame it was taken for
 BW = 2 * C16 + G                           # a step: two half-columns, as wide as c's Reading and CatLog boxes
 bx = [gl(1 + 2 * i) for i in range(4)]     # Read, Convert, Verify, Check
-FX0, FX1 = bx[0] - 5.0, bx[3] + BW + 5.0
+FX0, FX1 = bx[0] - 3.0, bx[3] + BW + 5.0   # 30 Nov 2026, the owner ("The doubled left edge"): the left side 3 pt from the
+#                                            steps, not 5, so it stands 2.2 mm from the inputs' line, not 1.3 mm (the right
+#                                            side stays: the CatLog box stands midway between the two frames)
 XPA = bx[0] + BW + G / 2                   # the gutter between Read and Convert: people's reviewed papers come in
 XRU = bx[2] + BW + G / 2                   # the gutter between Verify and Check: the rules come in
 
@@ -3818,7 +3865,8 @@ g('a verify', big('a verify', bx[2], BY0, BW, BH, 'agent', 'verify', 'Verify', S
 g('a check', big('a check', bx[3], BY0, BW, BH, 'code', 'checks', 'Check', STEP_LINES['Check'], isz=ISZ,
                   foot=NRL('Check'), footh=FOOTH))
 YNAME = BY0 + (BH - FOOTH - (ISZ + 5.2 + 0.72 * TT + 3.8 + 0.72 * T6 + 7.0)) / 2 + ISZ + 5.2 + 0.72 * TT   # the steps' names' line (W1: over the feet)
-XBUS = 29.0                                # the inputs' line to Verify, between the input labels and the frame
+XBUS = 28.5                                # the inputs' line to Verify, between the input labels and the frame (29.0 until
+#                                            30 Nov 2026: 0.5 pt nearer the labels, as far as the assert below allows)
 assert IX + wid('images', T55) / 2 + 3.0 < XBUS < FX0 - 3.0
 xv = bx[2] + BW / 2
 arr = [cv.arrow([(IX + 6.0, YI1), (bx[0], YI1)], what='arrow paper text to read'),
@@ -4166,11 +4214,13 @@ B1 = CARD_TOP + 9.0                        # the objects' top: the card's header
 assert YS0 - YB >= 9.0, ('the sources stand clear of a\'s frame', YS0 - YB)
 NB = '\xa0'
 CJ_ = F['ck']                              # the catalogue's counts at its checkpoint, as facts() read and checked them
-assert (F['read_by_ck'], F['papers'], F['records'], F['values'], F['nd']['n'], F['lt']['n'], F['unread']) == \
-    tuple(f'{CJ_[k_]:,}' for k_ in ('papers_read', 'papers_with_values', 'records', 'values', 'not_detected', 'limits',
-                                    'test_unread')), 'the counts drawn are the file\'s'
-assert CJ_['test_unread'] <= CJ_['test_papers'] and CJ_['papers_with_values'] <= CJ_['papers_read'] and \
-    CJ_['records'] <= CJ_['values'] <= 3 * CJ_['records'], 'unread among the test papers, papers with values among the papers read, one to three values to a record'
+# REBUILD (29 Nov; the critic of the rebuild plan, E4): the second line beside the papers is the test's count, from the
+# test's arms.json (facts), in place of the papers kept unread for the earlier locked test
+assert (F['read_by_ck'], F['papers'], F['records'], F['values'], F['nd']['n'], F['lt']['n']) == \
+    tuple(f'{CJ_[k_]:,}' for k_ in ('papers_read', 'papers_with_values', 'records', 'values', 'not_detected', 'limits')) \
+    and F['test_reviewed'] == f"{F['test']['papers']:,}", 'the counts drawn are the files\''
+assert F['test']['papers'] <= CJ_['papers_read'] and CJ_['papers_with_values'] <= CJ_['papers_read'] and \
+    CJ_['records'] <= CJ_['values'] <= 3 * CJ_['records'], 'the test\'s papers among the papers read, papers with values among the papers read, one to three values to a record'
 
 OBJ_H = 31.5                               # the pile and the cylinder: one height, 30 pt. FINAL PASS (the record card's checker,
 #                                            12 Nov: the structure's ink stood 0.64 and 0.74 mm from its cell's lines): 31.5 pt,
@@ -4284,8 +4334,10 @@ YB3 = YB2 + PITCH                          # the values' second side fact
 TG = 4.5                                   # white between an object and its words (final check: 6.0 before; the row gives back
 #                                            the 3 pt the card took, so the two black arrows keep their length)
 AGAP = 6.0                                 # white between the words and the arrow that follows them (its head ends on the next outline)
-CLK = 8.0                                  # the padlock's page: 6.2 x 8 pt (it stands in a line of words)
-LKW = 8.0 * CLK / 10.4
+# REBUILD (29 Nov): a's People icon in place of the padlock's page (6.2 x 8 pt), drawn as in a's People box (white, an
+# ink line) at the size of the Flag's person, the figure's person beside a line of 6.5-pt words
+PKS = SIH
+PKW = GW['person'] * PKS                   # its ink's width (5.6 pt)
 
 CNT = [[(F['read_by_ck'] + NB + 'papers', 'b'), (' read so far', '')],
        [(F['records'] + NB + 'records', 'b')],
@@ -4293,14 +4345,19 @@ CNT = [[(F['read_by_ck'] + NB + 'papers', 'b'), (' read so far', '')],
 # FINAL PASS (the final-pass list, item 4; ARROWS item 7: the cold reader set 9,151 - 8,807 = 344 against the 343): the
 # locked test has run, so 'a later' goes. The pass's check: 'held out' is the legend's and the Methods' word for all 369
 # test papers (26 read before the lock), so the line names what the 343 are, the papers kept unread for the test
-KEPT = f"{F['unread']} kept unread for the test"
+# REBUILD (29 Nov 2026; REBUILD_PLAN.md decision 1, the owner's "Yes, go ahead" of 28 Nov): the paper's test is now the
+# test on the papers people reviewed, so the line counts its papers (facts: the test's arms.json, every one read at the
+# freeze and reviewed in the review a's People box counts), beside a's People icon. The plan's words, '1,257 reviewed
+# papers in the test', stopped this build at AL below (b's two black arrows 6.37 pt, under a's 10), so the line takes the
+# plan's shorter form, as the plan says when the longer does not fit
+TESTL = f"{F['test_reviewed']} reviewed, in the test"
 FROM = f"from {F['papers']} of them"        # of the papers read: the papers with values are the papers the records come from
 KP1 = [(f"+ {F['nd']['n']}", ''), (NB + 'printed as ' + F['nd']['words'], '')]   # the paper prints them so
 KP2 = [(f"+ {F['lt']['n']}", ''), (NB, '')] + F['lt']['words']
 HEAD_W = cv.rwidth(CNT[1], T7) + HEAD_GAP + wid(FROM, T55)   # the header's line: the count, a white, its papers
 TRAIL = 'each value traced to its printed line'   # 'each' is each value: a record's values can come from different lines
 OW = [PILE_PW + 2 * PILE_D, CARD_W, CYL_W + CAT_SW]   # the objects' widths
-TW = [max(cv.rwidth(CNT[0], T7), LKW + 3.0 + wid(KEPT, T55)), 0.0,
+TW = [max(cv.rwidth(CNT[0], T7), PKW + 3.0 + wid(TESTL, T55)), 0.0,
       max(cv.rwidth(CNT[2], T7), cv.rwidth(KP1, T55), cv.rwidth(KP2, T55))]     # their words' widths: the longest line
 #                                            (M2: the record's words stand in its header, none beside it)
 BWD = [OW[0] + TG + TW[0], OW[1], OW[2] + TG + TW[2]]
@@ -4319,12 +4376,13 @@ TLG = LGAP + 0.8                           # its words over it: 0.8 pt more than
 BB = YTR + SWB / 2                         # the panel ends with the trail
 cv.holder('b row', GX0, B1, GX1 - GX0, BB - B1, 0.0)
 
-# ---- the papers: a pile of pages; the count; the papers kept unread, with their padlock
+# ---- the papers: a pile of pages; the count; the test's papers, with a's People icon (REBUILD, 29 Nov: the padlock's
+# line until then), its ink centred on the words' capitals as actors() centres a glyph
 pile_, XPF = pile(OX[0], YI, 'b papers pile')
 g('b papers', [pile_,
                cv.rich(TX[0], YB1, CNT[0], T7, fill=TXT, inside='b row', what='b papers count'),
-               ico('locked', TX[0] + LKW / 2, YB2 - 0.716 * T55 / 2, CLK, 'b papers icon locked'),
-               cv.text(TX[0] + LKW + 3.0, YB2, KEPT, T55, fill=TXT, inside='b row', what='b papers kept')])
+               ico('person', TX[0] + PKW / 2, YB2 - 0.716 * T55 / 2 - 0.015 * PKS, PKS, 'b papers icon people'),
+               cv.text(TX[0] + PKW + 3.0, YB2, TESTL, T55, fill=TXT, inside='b row', what='b papers test')])
 # ---- the records: one record, a card of three cells; the count and the papers the records come from in its header
 assert abs(YC0 - CARD_TOP) < 1e-9, 'the card\'s top is where the sources\' arrows end'
 card_, XC = record(BX[1], YC0, 'b record')
@@ -4503,6 +4561,32 @@ lp.append(cv.arrow([(XR1, YD0 + HD), (XR1, YRT), (XR0, YRT), (XR0, YD0 + HD)], f
 g('c loop', lp)
 BACK = 'the next error'                    # what the track brings back, said on it
 g('c back label', [cv.text((XR0 + XR1) / 2, YRT - SHAFT / 2 - LGAP, BACK, T55, 'middle', fill=TXT, what='c back label')])
+# 20 Nov 2026 (the owner, through the coordinating chat: the colours explained on the figure itself, not in a legend
+# sentence); 22 Nov, moved to the top (the owner: on c's title line it read as panel c's key, and the colours hold for
+# the whole figure). One row of swatches in a band of its own over panel a, a top-level group of its own, ending on the
+# grid's right edge as before. The band is added over the art (cv.TOP), so nothing else on the figure moves: 9.51 pt, a
+# whole number of pixels (44) at the preview's 2,400 px. Each swatch is a small box drawn as that colour's boxes are
+# (fill, outline and its weight), its word beside it in the body's 6.5 pt: agents mint (Read, Verify, Decide), code
+# slate (Convert, Check), people tan, the catalogue's tint in its 1-pt green outline (the CatLog cylinders), learning
+# white in the cyan outline (the Co-learning box), errors the red tint in red (the Flag), the databases navy's tint in
+# navy (the cylinders' lids).
+KEY = [('Agents', FILL['agent'], EDGEC['agent'], SWB), ('Code', FILL['code'], EDGEC['code'], SWB),
+       ('People', FILL['people'], EDGEC['people'], SWB), ('Catalogue', CAT_TINT, GREEN, CAT_SW),
+       ('Learning', '#FFFFFF', LEARN, SWB), ('Errors', RED_TINT, RED, SWB), ('Databases', DB_TINT, NAVY, SWB)]
+KSW, KGAP, KSEP = 5.0, 2.0, 7.0            # a swatch's side (its ink, outline included); swatch to its word; word to the next swatch
+cv.TOP = 9.51                              # the key's band over the art
+KYB = -4.0                                 # the words' baseline, 4 pt over the art's former top edge
+KYM = KYB - 0.716 * T6 / 2                 # the swatches' middle: the middle of the words' capitals
+kx_ = GX1 - sum(KSW + KGAP + wid(w_, T6) for w_, *_ in KEY) - KSEP * (len(KEY) - 1)
+assert KYM - KSW / 2 >= -cv.TOP and KYB - 0.72 * T6 >= -cv.TOP, 'the key inside the art, its band'
+assert DBT - SWB / 2 - (KYB + 0.21 * T6) >= 4.5, ("white between the key and the databases' lid under it", DBT, KYB)
+key_ = []
+for w_, fill_, edge_, sw_ in KEY:
+    key_ += [cv.rect(kx_ + sw_ / 2, KYM - KSW / 2 + sw_ / 2, KSW - sw_, KSW - sw_, fill_, edge_, sw_, PRX, mark=f'key {w_} swatch'),
+             cv.text(kx_ + KSW + KGAP, KYB, w_, T6, what=f'key {w_}')]
+    kx_ += KSW + KGAP + wid(w_, T6) + KSEP
+assert abs(kx_ - KSEP - GX1) < 1e-9, "the key ends on the grid's right edge"
+g('key', key_)
 CB = YRT + SHAFT / 2 + 0.3                 # the return's lower edge stays on the art
 cv.H = CB
 
@@ -4548,22 +4632,22 @@ grp_ = {re.sub(r'[^A-Za-z0-9_\-]', '', gid_.replace(' ', '_')): ''.join(its_) fo
 col_groups = lambda c_: sorted(k_ for k_, v_ in grp_.items() if c_.lower() in v_.lower())
 BSTEPS = ('read', 'convert', 'verify', 'check')
 # cyan, learning: a's co-learning box and its two arrows out, c's loop and the step where a rule is written
-assert col_groups(LEARN) == ['a_learning', 'a_rules', 'c_loop', 'c_written'], col_groups(LEARN)
+assert col_groups(LEARN) == ['a_learning', 'a_rules', 'c_loop', 'c_written', 'key'], col_groups(LEARN)   # 20 Nov: and the key
 assert grp_['a_learning'].count(f'fill="{LEARN}"') == 2 and grp_['c_loop'].count(f'fill="{LEARN}"') == 4
 # navy, the databases: a's card and its arrow, (R4) the box of the database named in each of b's cases and the cylinder
 # beside 'cited by databases' in c; the tint, the card's strip. Navy is a line only: no word is set in it
 # L2, M2: and the sources over b's record (six cylinders and their lines) with the two arrows that drop onto the card
-assert col_groups(NAVY) == ['a_databases', 'a_databases_arrow', 'b_sources', 'b_sources_arrows'], col_groups(NAVY)
+assert col_groups(NAVY) == ['a_databases', 'a_databases_arrow', 'b_sources', 'b_sources_arrows', 'key'], col_groups(NAVY)
 assert not re.search(r'<(text|tspan)[^>]*fill="%s"' % NAVY, svg), 'no navy words'
 assert not any(k_.endswith('_database') for k_ in grp_)
-assert col_groups(DB_TINT) == ['a_databases', 'b_sources'] and col_groups(OUT_GREY) == [], (col_groups(DB_TINT), col_groups(OUT_GREY))
+assert col_groups(DB_TINT) == ['a_databases', 'b_sources', 'key'] and col_groups(OUT_GREY) == [], (col_groups(DB_TINT), col_groups(OUT_GREY))
 # red, errors: a's errors and flag, c's first step
-assert col_groups(RED) == ['a_errors', 'a_flag', 'c_found'], col_groups(RED)
-assert col_groups(RED_TINT) == ['a_flag', 'c_found'], col_groups(RED_TINT)
+assert col_groups(RED) == ['a_errors', 'a_flag', 'c_found', 'key'], col_groups(RED)
+assert col_groups(RED_TINT) == ['a_flag', 'c_found', 'key'], col_groups(RED_TINT)
 assert grp_['a_flag'].count(f'fill="{RED_TINT}" stroke="{RED}"') == 1 and grp_['c_found'].count(f'fill="{RED_TINT}" stroke="{RED}"') == 1
 # green, the catalogue: its tint fills CatLog, a cylinder in a (P1: its body and its lid) and in b (W1: the same make,
 # a's width and lid), and the header strip of b's record (a record is CatLog's)
-assert col_groups(CAT_TINT) == ['a_catalog', 'b_record', 'b_store'] and (
+assert col_groups(CAT_TINT) == ['a_catalog', 'b_record', 'b_store', 'key'] and (
     grp_['a_catalog'].count(f'fill="{CAT_TINT}" stroke="{GREEN}" stroke-width="{f2(CAT_SW)}"') == 2
     and grp_['b_store'].count(f'fill="{CAT_TINT}" stroke="{GREEN}" stroke-width="{f2(CAT_SW)}"') == 2
     and grp_['b_record'].count(f'fill="{CAT_TINT}"') == 1 and GREEN not in grp_['b_record']), col_groups(CAT_TINT)
@@ -4584,6 +4668,11 @@ def texts_of(gid_):
 
 
 assert '÷' not in plain and '≠' not in plain, 'no ÷ or ≠ on the figure'
+# 20 Nov: the key: seven words in the order asked, one baseline (22 Nov: in its band over the art), each swatch drawn
+# in its colour once; its own layer, the first thing over panel a
+assert texts_of('key') == [w_ for w_, *_ in KEY] == ['Agents', 'Code', 'People', 'Catalogue', 'Learning', 'Errors', 'Databases'], texts_of('key')
+assert set(re.findall(r'<text x="[\d.]+" y="([-\d.]+)"', grp_['key'])) == {f2(KYB)} and '<g id="colour_key">\n<g id="key">' in svg
+assert [grp_['key'].count(f'fill="{f_}" stroke="{e_}" stroke-width="{f2(w_)}"') for _, f_, e_, w_ in KEY] == [1] * len(KEY)
 assert 'kcat, Km and kcat/Km disagree' in texts_of('a_flag')
 assert [t_ for t_ in texts_of('a_flag') if t_ != 'Flag'] == [w_ for *_, w_ in F['flag_items']], texts_of('a_flag')
 # P1: a's CatLog is a cylinder (a body with one arc as its bottom edge, an ellipse as its lid, no box and no icon), in
@@ -4693,10 +4782,13 @@ assert all(c_.lower() in ('#ffffff', PLATE.lower()) or c_.upper() in (FILL['agen
 assert len(re.findall(r'<(?!text|tspan)[a-z]+[^>]*fill="%s"' % GREEN_TXT, svg)) == 0, 'the stored green fills no mark (N1: no record, no residue dot)'
 # b (W1): three objects in one row, one height, each with its count (7 pt, bold with its noun) and its side facts beside
 # it; no box, no title inside, no hairline. No step is drawn in b (the steps are a's)
-assert texts_of('b_papers') == [f"{F['read_by_ck']} papers read so far", f"{F['unread']} kept unread for the test"], texts_of('b_papers')   # FINAL PASS: no 'a later'
-assert not re.search(r'held\s+out', plain), "the art's padlock line is not 'held out': the legend's 369 held out include 26 papers read before the lock"
+assert texts_of('b_papers') == [f"{F['read_by_ck']} papers read so far", TESTL] and \
+    TESTL.startswith(f"{F['test']['papers']:,} reviewed"), texts_of('b_papers')   # REBUILD (29 Nov): the test's papers
+# REBUILD (29 Nov): the art names no set kept aside ('held out' was refused since the final pass: the legend's 369 held
+# out included 26 papers read before the lock); its test line is the test on the papers people reviewed
+assert not re.search(r'held\s+out|unread|locked', plain), 'no set kept aside on the art'
 assert not any(n_ in plain for n_ in (F['cited'], F['searched'])), 'Q2: the pool of papers is the legend\'s, not the figure\'s'
-assert (F['cited'], F['searched']) == ('44,407', '30,814') and F['unread'] == f"{F['ck']['test_unread']:,}"
+assert (F['cited'], F['searched']) == ('44,407', '30,814') and F['test_reviewed'] == f"{F['test']['papers']:,}"   # E4
 assert texts_of('b_record') == ['kcat', 'Km', 'kcat/Km', f"{F['records']} records", f"from {F['papers']} of them"] and \
     FROM == f"from {F['ck']['papers_with_values']:,} of them", texts_of('b_record')
 assert texts_of('b_store') == ['CatLog', f"{F['values']} values", f"+ {F['nd']['n']} printed as not detected",
@@ -4745,7 +4837,10 @@ for k_, ok_, sw_ in (('b_papers', {'#FFFFFF', 'none', INK}, {(INK, f2(ISW))}),
                      ('b_record', {'#FFFFFF', 'none', CAT_TINT}, {(INK, f2(ISW)), (INK, f2(HAIR))})):   # M2: the cells' hairlines
     assert set(re.findall(r'stroke="(#[0-9A-Fa-f]{6})" stroke-width="([\d.]+)"', grp_[k_])) == sw_ and \
         set(re.findall(r'<(?:path|rect)[^>]* fill="(#[0-9A-Fa-f]{6}|none)"', grp_[k_])) <= ok_, k_
-assert grp_['b_papers'].count(' Z" fill="#FFFFFF"') == 4, 'three pages and the padlock\'s page'
+# REBUILD (29 Nov): three pages and the person's shoulders; its head the one circle, white in ink, as a's People icon
+assert grp_['b_papers'].count(' Z" fill="#FFFFFF"') == 4 and grp_['b_papers'].count('<circle') == 1 and \
+    len(re.findall(r'<circle [^>]*fill="#FFFFFF" stroke="%s"' % INK, grp_['b_papers'])) == 1 and \
+    len(re.findall(r'<circle [^>]*fill="#FFFFFF" stroke="%s"' % INK, grp_['a_people'])) == 1, 'the pages and a\'s People icon'
 gr_ = grp_['b_record']
 assert gr_.count('<rect') == 2 and gr_.count('<path') == 4 and gr_.count('<text') == 5 and '<circle' not in gr_ and '<g>' not in gr_, \
     'one card (its white, its outline), the header strip and its line, (M2) two hairlines between its three cells, three rows and the header\'s two texts'
@@ -4761,7 +4856,7 @@ assert f'<rect x="{f2(BX[1])}" y="{f2(YC0)}" width="{f2(CARD_W)}" height="{f2(CA
 assert abs(OW[0] - (PILE_PW + 2 * PILE_D)) < 1e-9 and 26.0 <= PILE_PH + 2 * PILE_D <= 31.5 and CARD_H == 40.5 and CARD_W <= 215.0, 'the objects\' sizes'
 # no box, hairline, band or title inside: the groups hold no neutral line but the trail's
 assert all(RULE not in grp_[k_] and NEUT not in grp_[k_] for k_ in ('b_papers', 'b_record', 'b_store', 'b_arrows')) and \
-    grp_['b_papers'].count('<rect') == 1 and not any(t_ in plain.split() for t_ in ('Papers',)), 'no frame, hairline or band in b'
+    grp_['b_papers'].count('<rect') == 0 and not any(t_ in plain.split() for t_ in ('Papers',)), 'no frame, hairline or band in b (REBUILD: nor the padlock\'s body)'
 # the row from the grid's left edge to its right; the two arrows one length, level with the objects' middles
 assert abs(BX[0] - GX0) < 1e-9 and abs(TX[2] + TW[2] - GX1) < 1e-9, "from the grid's left edge to its right"
 ab_ = [(n_, hl_) for w_, n_, hl_ in cv.arrows if w_.startswith('arrow b ')]
@@ -4938,7 +5033,7 @@ print('LAYOUT', json.dumps(dict(A_BOTTOM=A_BOTTOM, BT=BT, BB=BB, CT=CT, CB=CB, H
                                 CELLS=[round(v_, 2) for v_ in CELLW], SOURCE=[round(SW_, 2), round(YS1 - YS0, 2), SGAP], PICTURE=[round(IMW, 2), IMH],
                                 DRAWING=[MOLW, MOLH], EGAP=round(EGAP, 2), SOURCES_TOP=round(YS0 - YB, 2), B_MM=round((BB - BT) / MM, 2))))   # T1: the panels' edges, for the crops
 assert not (bad or esc_ or clip), 'fix the layout'
-assert cv.H <= HMAX, cv.H / MM
+assert cv.H + cv.TOP <= HMAX, (cv.H + cv.TOP) / MM
 
 
 # ================================================================== the legend draft: every number from F
@@ -4999,7 +5094,7 @@ assert F['sources_most'] and 'SABIO-RK' in F['sources_rest'] and 'SKiD' in F['so
     and 'peptide' in F['sources_rest'] and 'deposited' in F['sources_rest'], F['sources_rest']
 RD_, R4_ = F['rules_drawn'], F['rules_4a']
 LEGEND = [
-    '# Fig. 1 legend (final pass, 16 November): draft sentences',
+    '# Fig. 1 legend (final pass, 16 November; the rebuild, 29 November): draft sentences',
     '',
     'Each bracket says where a sentence goes; the sentences are legend text as they stand.',
     '',
@@ -5034,12 +5129,14 @@ LEGEND = [
     "database's number for the same paper it is flagged (the navy arrow), and an agent given both numbers decides from "
     "the paper which one it prints; it "
     "changes nothing itself (a value it finds wrong goes first into the next audit), and most such checks have found the "
-    # FINAL PASS check: Fig. 3g draws these verdicts (Fig. 4 is co-learning)
-    "database's number wrong (Fig. 3g).",
+    # FINAL PASS check: Fig. 3g draws these verdicts (Fig. 4 is co-learning). REBUILD (29 Nov): that figure is Fig. 2
+    # since the order of 17 November, so Fig. 2g
+    "database's number wrong (Fig. 2g).",
     '',
     '[a, the rules]',
     # FINAL PASS (the final-pass list, item (b)): no dating of the work from 7 October and no earlier system (one
-    # CatLog); Fig. 4a's words for the 25 and its split of the 48
+    # CatLog); Fig. 4a's words for the 25 and its split of the 48. REBUILD (29 Nov): that panel is Fig. 4b since the new
+    # Fig. 4 of 27 November, and the list of the 73 is Supplementary Table 1 (it was 4)
     f"The feet of the step boxes in **a** count CatLog's {F['rules_all']} rules by the step each acts in: "
     f"{RD_['Read']} in the reading agent's instructions, {RD_['Convert']} in the code that turns a paper into text and "
     f"converts its printed cells and units, {RD_['Verify']} in the verifying agent's instructions, {RD_['Check']} in the "
@@ -5049,10 +5146,10 @@ LEGEND = [
     "drawn on Decide's foot: "
     "database values never become CatLog values, a condition a database words otherwise, such as a metal ion named in "
     "full, still matches, and code calls a database's number wrong only when the paper's own *k*cat and *K*m support "
-    f"CatLog's. All {F['rules_all']}, each with the error it came from, are listed in Supplementary Table 4; "
+    f"CatLog's. All {F['rules_all']}, each with the error it came from, are listed in Supplementary Table 1; "
     f"{R4_['known']} came from checking databases against papers and {F['rules_all'] - R4_['known']} were learned from "
     f"errors found by code checks ({R4_['code']}), checking agents ({R4_['agents']}), people with an agent "
-    f"({R4_['with']}) and people ({R4_['people']}), as in Fig. 4a.",
+    f"({R4_['with']}) and people ({R4_['people']}), as in Fig. 4b.",
     '',
     '[b]',
     f"The papers come from six databases ({', '.join(F['db_names'][:-1])} and {F['db_names'][-1]}), which cite "
@@ -5062,9 +5159,12 @@ LEGEND = [
     f"a *k*cat or turnover number together with a *K*m ({F['searched']} papers that the other five databases do not "
     f"cite; UniProt cites {OVERLAP_UNIPROT} of them) and one for papers that mention a *K*m with kinetic words but no "
     f"*k*cat ({F['searched_km']} more papers, new to CatLog). Nearly all the papers not yet read were waiting to be downloaded "
-    # FINAL PASS (the final-pass list, item 4): the locked test has run; the padlock's papers are its held-out set
-    f"or read. Of the {F['locked']} papers held out for the locked test, {F['unread']} had not been read into CatLog "
-    f"(the padlock): only the test reads them; the other {F['locked_read']} had been read before they were held out. "
+    # FINAL PASS (the final-pass list, item 4): the locked test has run; the padlock's papers are its held-out set.
+    # REBUILD (29 Nov): the line is the test on the papers people reviewed (Fig. 3), with a's People icon; the test drew
+    # its papers from these, and Fig. 3's rows count those every source read (the rebuild plan's critic, C.7: numbers a
+    # reader expects equal agree or visibly differ), so the legend says 'drew its papers from'
+    f"or read. The line marked with **a**'s People icon gives the {F['test_reviewed']} reviewed papers from which the "
+    "test of Fig. 3 drew its papers, all of them read (Methods). "
     "**b** draws three objects: a pile of pages for the papers read, one record for the records "
     "made from them (its header counts them; the three rows in its middle name the values a record can hold, *k*cat, "
     "*K*m and *k*cat/*K*m) and a green "
@@ -5074,15 +5174,15 @@ LEGEND = [
     '',
     '[c]',
     # FINAL PASS (the final-pass list, items (a) and (h); the owner, 16 Nov): an agent drafts each rule and an author
-    # approves it; code checks found errors too (Fig. 4a)
+    # approves it; code checks found errors too (Fig. 4a; REBUILD, 29 Nov: Fig. 4b)
     '**c**, the co-learning loop. An error found by a person, an agent or code becomes a rule: an agent drafts it and an '
     "author approves it (A rule is written), in the agents' instructions or in code; the papers the rule affects are "
     "read again and code re-checks every stored value; the result is checked both ways (people review the agents' "
     'records, and agents re-read values people approved); and the next error starts the loop again. The small picture '
     "in each box shows who acts there: a person, an agent (the robot head) and code (its sign, as in **a**'s Convert "
     # FINAL PASS check: the first box draws a person and an agent (STEPS), while code checks found the errors behind 9
-    # of the 48 learned rules (Fig. 4a); the art stays as approved and the legend says what it leaves out
-    f"box); code's own checks, which found the errors behind {R4_['code']} rules (Fig. 4a), are not drawn in the first "
+    # of the 48 learned rules (Fig. 4a, now 4b); the art stays as approved and the legend says what it leaves out
+    f"box); code's own checks, which found the errors behind {R4_['code']} rules (Fig. 4b), are not drawn in the first "
     'box. A plus sign joins the agent that drafts a rule and the person who approves it, and a two-way arrow stands '
     "between them where each checks the other. The same person and agent stand in **a**'s Co-learning box.",
     '',
@@ -5127,9 +5227,9 @@ assert (F['n_db'], F['blind'], F['kinds'], F['rules'], F['flagged'], F['open']) 
 assert (F['kinds_all'], F['rules_kinds'], F['flagged_all'], F['open_all']) == (87, 73, 4, 10), 'FINAL PASS: Fig. 4\'s 87 kinds'
 assert len(F['db_names']) == 6 and (F['cited'], F['searched']) == ('44,407', '30,814')
 # W1 counts: the catalogue's counts and their date are those of writing/fig1_v8/ref/catalogue_counts.json (F['ck']; facts()
-# checked the file against its commit); the legend writes none of them itself. FINAL PASS: the freeze's file
-assert (F['unread'], F['locked'], F['locked_read']) == (f"{F['ck']['test_unread']:,}", f"{F['ck']['test_papers']:,}",
-                                                        F['ck']['test_papers'] - F['ck']['test_unread'])
+# checked the file against its commit); the legend writes none of them itself. FINAL PASS: the freeze's file.
+# REBUILD (29 Nov): the legend's test count is the test's arms.json (facts), not the locked list's 369, 343 and 26
+assert F['test_reviewed'] == f"{F['test']['papers']:,}" and F['test']['papers'] == sum(F['test']['pages'].values()), F['test']
 assert (F['read_by_ck'], F['papers'], F['values'], F['records'], F['nd']['n'], F['lt']['n']) == \
     tuple(f"{F['ck'][k_]:,}" for k_ in ('papers_read', 'papers_with_values', 'values', 'records', 'not_detected', 'limits'))
 assert F['ck_date'].split()[0] == str(int(F['ck']['committed'][8:10])) and F['ck_date'].endswith(F['ck']['committed'][:4]) \
@@ -5140,14 +5240,17 @@ assert any("16 in the reading agent's instructions, 12 in the code that turns a 
            "cells and units, 7 in the verifying agent's instructions, 35 in the rest of the code" in s_ and
            "3 in the code of the database check after reading, drawn on Decide's foot" in s_ and '25 came from checking '
            'databases against papers and 48 were learned from errors found by code checks (9), checking agents (13), people '
-           'with an agent (21) and people (5)' in s_ for s_ in LEGEND), 'the rules as drawn and as Fig. 4a splits them'
+           'with an agent (21) and people (5)' in s_ for s_ in LEGEND), 'the rules as drawn and as Fig. 4b splits them'
 # FINAL PASS check (16 Nov): the legend's figure numbers are the paper's as it stands (Fig. 3g the database verdicts,
-# Fig. 4a the rules); code's checks are named where c's first box leaves them out; both Europe PMC searches are named
-assert any("most such checks have found the database's number wrong (Fig. 3g)." in s_ for s_ in LEGEND) and \
-    not any('(Fig. 4)' in s_ for s_ in LEGEND), 'the database verdicts are Fig. 3g'
+# Fig. 4a the rules); code's checks are named where c's first box leaves them out; both Europe PMC searches are named.
+# REBUILD (29 Nov; the rebuild plan's critic, E4): the paper's numbers now, Fig. 2g, Fig. 4b and Supplementary Table 1
+assert any("most such checks have found the database's number wrong (Fig. 2g)." in s_ for s_ in LEGEND) and \
+    not any('(Fig. 4)' in s_ for s_ in LEGEND), 'the database verdicts are Fig. 2g'
 assert list(STEPS)[0] == 'c found' and STEPS['c found'][:2] == ('Errors found', ('person', None, 'agent')) and \
-    R4_['code'] == 9 and any("code's own checks, which found the errors behind 9 rules (Fig. 4a), are not drawn in the "
+    R4_['code'] == 9 and any("code's own checks, which found the errors behind 9 rules (Fig. 4b), are not drawn in the "
                              "first box" in s_ for s_ in LEGEND), 'the legend says what c\'s first box leaves out'
+assert any(f"are listed in Supplementary Table 1; {R4_['known']} came from" in s_ for s_ in LEGEND) and \
+    not any(re.search(r'Supplementary Table [2-9]|Fig\. 3[a-z]|Fig\. 4a', s_) for s_ in LEGEND), 'REBUILD: the paper\'s numbering'
 assert any(f"from two literature searches of Europe PMC, one for papers that mention a *k*cat or turnover number together "
            f"with a *K*m ({F['searched']} papers" in s_ and f"({F['searched_km']} more papers, new to CatLog)" in s_
            for s_ in LEGEND) and F['searched_km'] == '93,868', 'both searches'
@@ -5178,8 +5281,10 @@ assert any('a pile of pages for the papers read, one record for the records' in 
         and 'The small picture in each box shows who acts' in s_ for s_ in LEGEND) and \
     any('The foot of each step' in s_ for s_ in LEGEND) and not any('**d**' in s_ for s_ in LEGEND) and \
     not any('CatLog box' in s_ or 'the box counts' in s_ or 'a box in **c**' in s_ for s_ in LEGEND), 'the legend follows c as drawn'
-assert any(f"Of the {F['locked']} papers held out for the locked test, {F['unread']} had not been read into CatLog (the padlock)" in s_
-           for s_ in LEGEND) and not any('later test' in s_ for s_ in LEGEND), 'FINAL PASS: item 4'
+assert any(f"The line marked with **a**'s People icon gives the {F['test_reviewed']} reviewed papers from which the test "
+           "of Fig. 3 drew its papers, all of them read (Methods)." in s_ for s_ in LEGEND) and \
+    not any(re.search(r'later test|held out|locked|unread|padlock', s_) for s_ in LEGEND), \
+    'REBUILD (29 Nov): the test line as drawn, and no word of the set kept aside'
 leg_ = '\n'.join(LEGEND) + '\n'
 assert not re.search(r'\{[A-Za-z_]', leg_), 'every legend number filled in'
 assert not re.search(r'(?i)prompt|\bLLM|token|hash|stamp|pipeline', leg_), 'no internal words in the legend'

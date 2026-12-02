@@ -1,4 +1,4 @@
-"""Extended Data figure: papers with the wrong value stored, of 32 papers that print a misleading value, found before the
+"""Extended Data Fig. 1: papers with the wrong value stored, of 32 papers that print a misleading value, found before the
 test (PNG only, 16 November 2026, third pass), and two Supplementary Tables of those papers (trap_papers.tsv, one row
 per paper; trap_cells.tsv, one row per key cell).
 
@@ -17,7 +17,9 @@ One column per paper, the same paper in every row. A filled mark: that reading s
 half-filled mark: it stored no trap cell, but at least one cell of the paper's key is undecided (the scoring cannot tell
 under which label or variant the value was stored). A small grey dot: the right value stored in every key cell.
 
-Run from anywhere (seconds; writes known_traps.png, trap_papers.tsv and trap_cells.tsv beside this script):
+Run from anywhere (seconds; writes ED_Fig1_known_traps.png, trap_papers.tsv and trap_cells.tsv beside this script;
+the PNG was known_traps.png until 20 November 2026, when Extended Data was numbered by first citation, tables
+counted apart, and this figure, Extended Data 3 until then, became Extended Data Fig. 1):
     python3 -I -B writing/figures/extended_data/known_traps/build.py
     python3 -I -B writing/figures/extended_data/known_traps/build.py --report      (every drawn number, for the README)
 
@@ -485,7 +487,7 @@ def grey(ax, x, y):
             clip_on=False)
 
 
-def build(out=HERE / 'known_traps.png'):
+def build(out=HERE / 'ED_Fig1_known_traps.png'):
     WORDS.clear()
     BOXES.clear()
     pg = Page(H, HERE, HERE)
@@ -656,4 +658,4 @@ if __name__ == '__main__':
     if '--report' in sys.argv:
         report()
     else:
-        build(Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / 'known_traps.png')
+        build(Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / 'ED_Fig1_known_traps.png')

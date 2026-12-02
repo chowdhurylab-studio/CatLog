@@ -1,4 +1,4 @@
-"""Fig. 3, more than the databases hold: version B (the owner's pick, 15 November 2026) in more of his palette.
+"""Fig. 3, more than the databases hold: version B (the owner's pick, 15 November 2026) in more of their palette.
 
 One build, three colour codes (README.md, "Colour"):
   1  fig3.png: the enzyme class in a, b and e, in palette colours other than red and green; green means the paper and
@@ -42,7 +42,7 @@ from matplotlib.colors import to_rgba  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.patches import Polygon, Rectangle  # noqa: E402
 from matplotlib.text import Annotation  # noqa: E402
-from lean import BLUE, BROWN, GREEN, GRID, INK, MINT, NAVY, PALE, RED, SLATE, TAN, W, Page, row_y, same  # noqa: E402
+from lean import BLUE, BROWN, GREEN, INK, MINT, NAVY, PALE, RED, SLATE, TAN, W, Page, row_y, same  # noqa: E402  (30 Nov 2026: GRID unused, no vertical gridlines)
 import fig3_panels  # noqa: E402
 from fig3_panels import kcat_km_axes, kcat_km_draw  # noqa: E402
 import factor_panel  # noqa: E402
@@ -262,14 +262,15 @@ def x_title(page, left, wid, y, parts):
 
 
 def rows(page, left, top, wid, height, n, xlim, ticks, xlabel=None, manual=False):
-    """Axes with n rows, row 0 at the top, an x axis at the bottom (lean.Page.rows, with tick labels set by hand where
-    `manual`)."""
+    """Axes with n rows, row 0 at the top, an x axis at the bottom (lean.Page.rows without its vertical gridlines, with
+    tick labels set by hand where `manual`)."""
     ax = page.box(left, top, wid, height)
     ax.set_xlim(*xlim)
     ax.set_ylim(n - 0.5, -0.5)
     ax.set_yticks([])
     ax.set_xticks(ticks)
-    ax.grid(axis='x', color=GRID, linewidth=0.5)
+    # 30 Nov 2026, no vertical gridlines (the owner): c, d and e no longer draw lean.Page.rows' light line at each x tick
+    # (ax.grid(axis='x', color=GRID, linewidth=0.5)); the axis line and its ticks stay
     ax.set_axisbelow(True)
     for s in ('top', 'right', 'left'):
         ax.spines[s].set_visible(False)

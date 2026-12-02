@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""THE OWNER'S RULE (16 Nov, evening): built like a person draws it, never hundreds or thousands of small pieces ("make
+"""REBUILD (29 Nov 2026; writing/research/test_case_switch_20261122/REBUILD_PLAN.md, decision 1): the optional PDF
+branch looks for b's new test line ('1,257', 'reviewed, in the test') in place of the padlock's ('343', 'kept unread for
+the test'). Those strings bite only when a PDF or .ai stands beside the SVG checked, and fig1_v8.pdf and fig1_v8.ai are
+still the art of 16 November, so check the build's SVG written to a scratch path (FIG1_SVG_OUT), with a PDF made from it
+beside it to test this branch; run on fig1_v8.svg this branch fails against the old PDF until the .ai and PDF are made
+again on the owner's word. Nothing else changed.
+THE OWNER'S RULE (16 Nov, evening): built like a person draws it, never hundreds or thousands of small pieces ("make
 sure the .ai or whatever isnt hundreds thousands of object ... rather how human makes ... grouped"). FAILs: more than
 MAX_OBJECTS (1,000) drawn elements in the SVG (the art has about 320, in 3 panel groups and about 40 named groups under
 them), a <text> of one glyph outside the panel letters (a label split into pieces), and a PDF or an .ai beside the SVG
@@ -145,9 +151,9 @@ HEAD_MM = (1.2, 1.5)
 INK = '#000000'                                 # R4: black ink (it was #262626)
 RED = '#E64B35'
 GREENS = {'#00A087', '#00785F'}
-GREEN_MARK_GROUPS = {'a_catalog', 'b_store'}    # W1: the catalogue's two cylinders (a, b)
+GREEN_MARK_GROUPS = {'a_catalog', 'b_store', 'key'}    # W1: the catalogue's two cylinders (a, b); 20 Nov: the colour key's swatch (22 Nov: over panel a)
 LEARN = '#2E9BB7'                               # Q2: learning (NPG cyan, edge shade): errors in, findings and rules out
-LEARN_GROUPS = {'a_rules', 'a_learning', 'c_written', 'c_loop'}   # W1: the loop is panel c
+LEARN_GROUPS = {'a_rules', 'a_learning', 'c_written', 'c_loop', 'key'}   # W1: the loop is panel c; 20 Nov: the key
 OUT_GREY = '#B3B3B3'                            # Q2: the arrow out of the method, to Fig. 4 (P1: no longer drawn)
 OUT_GROUPS = {'a_exit'}
 NAVY = '#3C5488'                                # P1: the databases (NPG navy): a's Databases card and its one arrow
@@ -155,10 +161,11 @@ DB_TINT = '#B1BBCF'                             # P1: the card's title strip (NP
 DB_GROUPS = {'a_databases', 'a_databases_arrow',
              'b_read_database', 'b_convert_database', 'b_verify_database', 'b_check_database',   # R4: a's name box in b's cases
              'c_papers_database',                # R4: the databases' cylinder in c's Papers box
-             'b_sources', 'b_sources_arrows'}    # L2: the sources over b's record, and their two arrows onto it
+             'b_sources', 'b_sources_arrows',    # L2: the sources over b's record, and their two arrows onto it
+             'key'}                              # 20 Nov: the colour key's swatch (22 Nov: over panel a)
 DB_TINT_GROUPS = {'a_databases', 'b_sources'}    # L2: the lids of the sources' cylinders, as a's
 B_ERROR_GROUPS = {'b_read_error', 'b_convert_error', 'b_verify_error', 'b_check_error'}   # X1 round 2: what b's rules stop
-RED_GROUPS = {'a_errors', 'a_flag', 'c_found'}   # S1: red means errors (W1: the loop is panel c; b draws no error)
+RED_GROUPS = {'a_errors', 'a_flag', 'c_found', 'key'}   # S1: red means errors (W1: the loop is panel c; b draws no error; 20 Nov: the key)
 RED_TEXT_GROUPS = {'a_errors'}                  # S1: the two 'errors' labels (W1: nothing else)
 STRIKE_GROUPS = B_ERROR_GROUPS                  # X1 round 2: a strike touches its own struck text (and nothing else)
 ERR_TINT = '#FCE8E5'                            # S1r: the errors' surface (NPG red at 0.13 over white)
@@ -984,9 +991,10 @@ def main():
             fails += 1 if other else 0
             ptxt = pg.get_text()
             # FINAL PASS check (16 Nov): the strings the art prints now (the frozen counts, the Flag's ≥, c's second
-            # step, the record's residues); until then this listed the 4 Nov figure's, which the art no longer prints
+            # step, the record's residues); until then this listed the 4 Nov figure's, which the art no longer prints.
+            # REBUILD (29 Nov): b's test line, '1,257 reviewed, in the test', in place of '343 kept unread for the test'
             missing = [s for s in ('≥1.5-fold', '7,522', '1,669', '10,466', '140,147', '10,060', '313,609', '35,853',
-                                   '2,953', '343', 'kept unread for the test', 'A rule is written', 'GNG')
+                                   '2,953', '1,257', 'reviewed, in the test', 'A rule is written', 'GNG')
                        if s not in ptxt]
             print(f'       its text keeps ≥, the words and the numbers: '
                   f'{"yes" if not missing else "missing " + str(missing)}')
