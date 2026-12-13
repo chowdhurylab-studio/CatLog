@@ -5,10 +5,11 @@ two-line request and EnzyExtract's released database, on the papers people revie
 of every figure, Extended Data item, Supplementary Table and Supplementary Data file and of the source data. They read
 the catalogue frozen for the paper (the authors keep it as a git tag of their working folder, with copies of its
 export; the main README's "Versions" names the tag) and the test's records: every reading, every judge's verdict and the
-people's check. Neither is in this repository. Supplementary Data 2 holds the frozen catalogue's records, and
-Supplementary Data 3 the test's values, verdicts, the numbers people looked up and how its plan changed, as tables
-rather than the files these scripts read; the records of the test's sessions stay with the authors. So the scripts
-show how each result was made; to run one again, it needs those inputs.
+people's check. Neither is in this repository as these scripts read it. Supplementary Data 2 holds the frozen
+catalogue's records (here as `../data/Data_S1_catalogue.zip`: the paper now numbers it Data S1, and this README keeps
+an earlier draft's numbers), and Supplementary Data 3 the test's values, verdicts, the numbers people looked up and how
+its plan changed, as tables rather than the files these scripts read; the records of the test's sessions stay with the
+authors. So the scripts show how each result was made; to run one again, it needs those inputs.
 
 Also here: the code of two tests run while CatLog was built, not reported in the paper (their plans and records are in
 `../tests/`), and the builders of items the paper no longer holds. "What makes what" lists them apart, under "Not in
@@ -243,7 +244,8 @@ Paths under `<the CatLog folder>` unless the kit folder is named.
 
 ## Not here
 
-Left out on purpose, besides the data (the catalogue, the tests' records, every agent's and judge's output):
+Left out on purpose, besides the working data (the catalogue's files, the tests' records, every agent's and judge's
+output):
 - from the paper's test: its plan (how the plan changed, every value with how it was decided and its verdict, and the
   numbers people looked up go with the paper as Supplementary Data 3); its sessions' records and transcripts, which stay
   with the authors; the people's check sheets and the check's input files (the two people's answers, `*.answers.tsv`,

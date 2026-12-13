@@ -6,8 +6,8 @@ printed value into common units and checks the agents' work, so no model ever ty
 value keeps where the paper prints it, the line that holds the number (copied word for word), and which models,
 prompts and code version produced it.
 
-This repository holds the code and the agents' instructions. The catalogue itself is at
-<https://catlog.structf.studio>.
+This repository holds the code and the agents' instructions, and the catalogue frozen for the paper as its Data S1
+(`data/Data_S1_catalogue.zip`, see "Data"). The catalogue as it grows is at <https://catlog.structf.studio>.
 
 ## How it works
 
@@ -84,14 +84,16 @@ agents' logs, which the authors archive.
   its time), and every test's records: both sides' stored values, every claim the judges ruled on and every verdict,
   the planted errors, the papers and why any left, the keys of which reading was whose and the scores. The paper's own
   test has its code in `analysis/three_way_test/`.
+- `data/Data_S1_catalogue.zip`: the paper's Data S1, the catalogue frozen for the paper (see "Data").
 - `sync_from_catlog.py`: how this copy is made, `sync_analysis.py`: how `analysis/` is made, and `sync_tests.py`: how
   `tests/` is made (see the end).
 
-Not here: the data (the catalogue, paper texts, agents' outputs, database downloads, reviews, and the hand-checked
-tables and the lists of papers kept unread in `sources/`), the website's own code, the authors' notes (`CLAUDE.md` and
-their guides), the reviewers' review page (`tools/review_ui/`, so `catlog.py review pack` stops with a message), the
-authors' machine helpers (Chrome and memory watchers, a website wording check), and the catalogue frozen for the paper,
-which the analysis code in `analysis/` reads (see "The paper's analysis code").
+Not here: the working data (the catalogue's files, paper texts, agents' outputs, database downloads, reviews, and the
+hand-checked tables and the lists of papers kept unread in `sources/`), the website's own code, the authors' notes
+(`CLAUDE.md` and their guides), the reviewers' review page (`tools/review_ui/`, so `catlog.py review pack` stops with a
+message), the authors' machine helpers (Chrome and memory watchers, a website wording check), and the catalogue's files
+as frozen for the paper, which the analysis code in `analysis/` reads (see "The paper's analysis code"); Data S1 gives
+that catalogue as tables.
 
 ## Install
 
@@ -115,8 +117,9 @@ poppler 25.10.0, tesseract 5.5.2, Java 1.8.0_402, git 2.50.1. Linux was not test
 No special hardware is needed. The agent steps need Claude Code with a paid Claude plan or Anthropic API access; the
 code checks, the demo and the tests need neither.
 
-Data files are written into this folder and are git-ignored (`papers.tsv`, `catalog.jsonl`, `rejected.jsonl`,
-`bounds.jsonl`, `log.tsv`, `texts/`, `work/`, `enrich/`, `sources/`, the exports); the folders are made on first use.
+Working data files are written into this folder and are git-ignored (`papers.tsv`, `catalog.jsonl`,
+`rejected.jsonl`, `bounds.jsonl`, `log.tsv`, `texts/`, `work/`, `enrich/`, `sources/`, the exports); the folders are
+made on first use.
 
 ## Demo
 
@@ -203,12 +206,17 @@ from) and `sources/holdout_rand2.txt` (kept for a third test, not run) out of `n
 ## Data
 
 The catalogue is at <https://catlog.structf.studio> and grows as papers are read. The counts in the paper are of a
-frozen snapshot of 16 November 2026, kept by the authors (see "Versions"). `add` and `export` also read hand-checked
-tables in `sources/` when they are there (natural forms of enzymes, organism-label corrections, values reviewed as
-implausible as printed, database corrections); the authors keep them with the data. The reading order's growth and
-reread mixes and `tools/coverage.py` use the earlier catalogue (`REALKCAT_DIR`). The website's own code is not
-included; `tools/site_release.py` and `tools/export_site.py`, which turn the catalogue into the website's data files,
-are, but they need the earlier system (`REALKCAT_DIR`).
+snapshot frozen on 16 November 2026 (see "Versions"). `data/Data_S1_catalogue.zip`, the paper's Data S1, holds that
+snapshot as two tables, `records.csv` (one record per row, with its values) and `limits_and_not_detected.csv`
+(constants printed only as a limit or as not detected), with a `README.txt` that describes every column and what was
+left out. That `README.txt` keeps the numbering of an earlier draft of the paper, in which this file was Data S2. The
+compilation is released under CC BY 4.0, and structures keep their sources' terms (see "Licence").
+
+`add` and `export` also read hand-checked tables in `sources/` when they are there (natural forms of enzymes,
+organism-label corrections, values reviewed as implausible as printed, database corrections); the authors keep them
+with their working data. The reading order's growth and reread mixes and `tools/coverage.py` use the earlier catalogue
+(`REALKCAT_DIR`). The website's own code is not included; `tools/site_release.py` and `tools/export_site.py`, which
+turn the catalogue into the website's data files, are, but they need the earlier system (`REALKCAT_DIR`).
 
 ## The paper's analysis code
 
@@ -219,9 +227,10 @@ the authors), the statistics, and the builders of every figure, Extended Data it
 Supplementary Data file and of the source data. `analysis/README.md` says which script makes each item, what it reads,
 the command that ran it, and what was left out. It also keeps the code of two tests run while CatLog was built, not
 reported in the paper, and the builders of items the paper no longer holds, marked as such. The catalogue frozen for the
-paper and the test's records are not in this repository: how the test's plan changed, every value with how it was
-decided and its verdict, and the numbers people looked up go with the paper as Supplementary Data 3, and the records of
-the test's sessions stay with the authors. So the scripts show how each result was made rather than remake it from here.
+paper is here only as the tables of Data S1 (see "Data"), not as the files the scripts read, and the test's records are
+not in this repository: how the test's plan changed, every value with how it was decided and its verdict, and the
+numbers people looked up go with the paper as Data S3, and the records of the test's sessions stay with the authors. So
+the scripts show how each result was made rather than remake it from here.
 `sync_analysis.py` copies them from the authors' folders by fixed rules for paths, e-mail addresses and names, as
 `sync_from_catlog.py` makes this copy.
 
@@ -231,7 +240,7 @@ the test's sessions stay with the authors. So the scripts show how each result w
 41 papers that the test on 300 random papers had also judged, the paper's judges gave that test's verdict for 531 of
 532 values (the Methods; `analysis/three_way_test/build.py` computes it). The paper's own test has its code in
 `analysis/three_way_test/`; how its plan changed, every value with how it was decided and its verdict, and the numbers
-people looked up go with the paper as Supplementary Data 3, and its sessions' records stay with the authors. One
+people looked up go with the paper as Data S3, and its sessions' records stay with the authors. One
 folder per test, under the name the test had while it ran: `locked_test/` is the test on 83 unread papers and
 `locked_test_stage2/` its second stage (with that stage's page check of every disputed value), both registered;
 `enzyextract_broad/` is the test on 300 random papers against EnzyExtract's released database, registered;
@@ -272,12 +281,13 @@ licences allow it, since many publishers' licences restrict systematic downloadi
 
 ## Licence
 
-MIT (`LICENSE`). It covers this code and its prompts. The catalogue's data are published on the CatLog website:
-CatLog's reading is CC BY 4.0, structures keep their sources' terms, and quoted lines remain the publishers' text.
+MIT (`LICENSE`). It covers this code and its prompts, not `data/`. The catalogue's data are published on the CatLog
+website and, as frozen for the paper, in `data/`: CatLog's reading is CC BY 4.0, structures keep their sources' terms,
+and quoted lines remain the publishers' text.
 
 ## How this copy is made
 
-This repository is a code-only copy of the authors' working folder, made by `sync_from_catlog.py`:
+The code here is a copy of the authors' working folder, made by `sync_from_catlog.py`:
 
     python3 -I -B sync_from_catlog.py /path/to/catlog --names <private names file> [--ref REF] [--check]
 
@@ -298,3 +308,5 @@ the other committed files at one commit of the CatLog folder, and the kit's reco
 checks are listed at its top (`tests/README.md` says what they do):
 
     python3 -B sync_tests.py --catlog <CatLog folder> --kit <kit folder> --names <private names file> [--ref REF] [--check]
+
+`data/` is added by hand: none of the three scripts writes or removes anything there.

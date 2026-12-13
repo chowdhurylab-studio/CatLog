@@ -1,4 +1,4 @@
-# Data: written into this folder by catlog.py and tools/, never part of the repository
+# Working data: written into this folder by catlog.py and tools/, never part of the repository (data/ holds Data S1)
 papers.tsv
 papers.tsv.*
 catalog.jsonl
