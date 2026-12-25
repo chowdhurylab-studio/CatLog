@@ -7,13 +7,13 @@ Writes sources/sabio_rk_entries.jsonl.gz (every raw entry) and sources/sabio_val
 converted from SABIO's normalized SI values (n_start_value). Rate limit: 60 requests/min; we use ~1/s.
 Usage: python3 tools/sabio_values.py
 """
-import sys, gzip, json, time, urllib.request, os
+import sys, gzip, json, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 API = 'https://sabiork.h-its.org/export-api/sabio/kinlaw-entry/json?q=*:*&pageSize=1000&page={}'
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
 # SABIO normalized unit -> factor to catalog unit
 CONVERT = {'kcat': {'s^(-1)': 1.0}, 'Km': {'M': 1e3}, 'kcat/Km': {'M^(-1)*s^(-1)': 1e-3}}
 

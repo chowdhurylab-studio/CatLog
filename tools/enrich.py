@@ -8,12 +8,12 @@
 Every result records how it was found, so a reader can judge it.
 """
 import os
-import json, re, time, urllib.parse, urllib.request
+import json, re, sys, time, urllib.parse, urllib.request
 from pathlib import Path
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
 
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
-ACC = re.compile(r'^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})$')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
+ACC =re.compile(r'^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})$')
 AA3 = {'Ala': 'A', 'Arg': 'R', 'Asn': 'N', 'Asp': 'D', 'Cys': 'C', 'Gln': 'Q', 'Glu': 'E', 'Gly': 'G', 'His': 'H',
        'Ile': 'I', 'Leu': 'L', 'Lys': 'K', 'Met': 'M', 'Phe': 'F', 'Pro': 'P', 'Ser': 'S', 'Thr': 'T', 'Trp': 'W',
        'Tyr': 'Y', 'Val': 'V'}
@@ -60,7 +60,17 @@ def uniprot_search(query):
 # matching and the UniProt name routes work (one word would count as genus-level) and the export shows the binomial
 COMMON = {'human': 'Homo sapiens', 'rat': 'Rattus norvegicus', 'mouse': 'Mus musculus', 'rabbit': 'Oryctolagus cuniculus',
           'bovine': 'Bos taurus', 'cow': 'Bos taurus', 'porcine': 'Sus scrofa', 'pig': 'Sus scrofa', 'dog': 'Canis lupus familiaris',
-          'chicken': 'Gallus gallus', 'maize': 'Zea mays', 'sorghum': 'Sorghum bicolor'}
+          'chicken': 'Gallus gallus', 'maize': 'Zea mays', 'sorghum': 'Sorghum bicolor',
+          # (the sweep of 2026-12-05: 1,000 accepted records showed a common word, no binomial and no Taxonomy link) one
+          # species each; a word that can mean several (hamster, monkey, duck, whale, mushroom) stays as printed
+          'yeast': 'Saccharomyces cerevisiae', "baker's yeast": 'Saccharomyces cerevisiae',
+          "brewer's yeast": 'Saccharomyces cerevisiae', 'e. coli': 'Escherichia coli', 's. cerevisiae': 'Saccharomyces cerevisiae',
+          's. pombe': 'Schizosaccharomyces pombe', 'b. subtilis': 'Bacillus subtilis',
+          'b. stearothermophilus': 'Geobacillus stearothermophilus', 'guinea pig': 'Cavia porcellus', 'sheep': 'Ovis aries',
+          'ovine': 'Ovis aries', 'horse': 'Equus caballus', 'equine': 'Equus caballus', 'pigeon': 'Columba livia',
+          'tobacco': 'Nicotiana tabacum', 'pea': 'Pisum sativum', 'potato': 'Solanum tuberosum', 'spinach': 'Spinacia oleracea',
+          'horseradish': 'Armoracia rusticana', 'horseradish (armoracia rusticana)': 'Armoracia rusticana',
+          'porcine (sus scrofa)': 'Sus scrofa', 'turkey': 'Meleagris gallopavo', 'goat': 'Capra hircus'}
 
 
 def binomial(name):

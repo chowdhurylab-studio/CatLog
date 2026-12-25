@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PAPERS = ROOT / 'papers'
 OLD_ENV = Path(os.environ.get('REALKCAT_DIR') or ROOT / 'realkcat') / '.env'  # the earlier system's .env, a fallback for API keys (README: settings)
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA, param as contact  # noqa: E402  (the client name; a contact address only from .env)
 BROWSER_UA = {'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'}
 ELSEVIER = ('10.1016/', '10.1006/', '10.1053/', '10.1124/', '10.1074/', '10.1194/')  # incl. JBC and J Lipid Res
 
@@ -124,7 +124,7 @@ def esummary(pmid):
         try:
             d = json.loads(urllib.request.urlopen(urllib.request.Request(
                 f'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id={pmid}&retmode=json'
-                '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else ''), headers=UA), timeout=30).read())['result']
+                '&tool=catlog' + contact(), headers=UA), timeout=30).read())['result']
             if pmid not in d:
                 return {}
             ids = {a['idtype']: a['value'] for a in d[pmid].get('articleids', [])}
@@ -136,6 +136,10 @@ def esummary(pmid):
         except Exception:
             time.sleep(2 * (attempt + 1))
     raise RuntimeError('pubmed lookup failed')
+
+
+# a one-page notice of an old journal, whole in its scanned page's text (JBC 1987;262:15322, 3733756's Km, 2026-12-22)
+NOTICE_TITLE = re.compile(rb'(?i)<dc:title>\s*(?:additions? and corrections?|corrections?\s*(?:<|:|to\b|for\b)|corrigend|errat)')
 
 
 def elsevier_xml(pmid, doi, pii=''):
@@ -171,7 +175,7 @@ def elsevier_xml(pmid, doi, pii=''):
         raise RuntimeError('elsevier api unavailable')
     time.sleep(0.3)
     raw = re.search(rb'<xocs:rawtext[^>]*>(.*?)</xocs:rawtext>', xml, re.S)
-    if b'<ce:sections' not in xml and not (raw and len(raw.group(1)) > 8000):
+    if b'<ce:sections' not in xml and not (raw and (len(raw.group(1)) > 8000 or NOTICE_TITLE.search(xml))):
         return None  # abstract-only: not entitled or no body
     PAPERS.mkdir(exist_ok=True)
     out = PAPERS / f'{pmid}.els.xml'
@@ -192,7 +196,7 @@ def openalex_pdf(pmid, title_ok, title, doi=''):
         headers = openalex_headers()
         try:
             w = json.loads(urllib.request.urlopen(urllib.request.Request(
-                f'https://api.openalex.org/works/{key}' + (f'?mailto={CONTACT}' if CONTACT else ''), headers=headers), timeout=30).read())
+                f'https://api.openalex.org/works/{key}' + contact('mailto', '?'), headers=headers), timeout=30).read())
             break
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -291,7 +295,7 @@ def linkout_pdf(pmid, title_ok, title):
     try:
         d = json.loads(urllib.request.urlopen(urllib.request.Request(
             f'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi?dbfrom=pubmed&id={pmid}&cmd=llinks&retmode=json'
-            '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else ''), headers=UA), timeout=30).read())
+            '&tool=catlog' + contact(), headers=UA), timeout=30).read())
     except (OSError, http.client.HTTPException) as e:  # URLError, timeouts, and a dropped connection (RemoteDisconnected)
         raise RuntimeError(f'pubmed elink unreachable: {e}')
     except ValueError:

@@ -127,6 +127,9 @@ For each row, find the value in the paper yourself (do not trust `quote` or `loc
    ordinary number is a `fix` (`censored` ""). A `limit` the paper does not print for this value, or one that bounds another quantity (a rate of a
    different assay, a specific activity), is a `fix` to "".
    An 'ND' carries no number, so for a censored row also copy its `variant` into your verdict (code checks it).
+10. `product`, where a row has one (read.md): its `product_quote` must say that this enzyme makes it from this substrate
+   (a method that measures its formation counts, unless a coupling enzyme makes it; a mutant's row, that mutant). If it
+   does not, `fix` both fields to "" in every row that carries this product. Never reject a value over its product; an empty one needs nothing from you.
 
 Verdicts:
 - `confirm`: everything checks out.

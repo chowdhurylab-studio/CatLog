@@ -185,8 +185,8 @@ def value_count(text):
 
 # ---------- score: fetch the free full text, count, keep the counts ----------
 
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0 (research text mining)' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+CONTACT = os.environ.get('CATLOG_CONTACT', '')  # a contact e-mail for the APIs' polite pools (README: settings)
+UA = {'User-Agent': 'catlog-v2/1.0 (research text mining)' + (f' ({CONTACT})' if CONTACT else '')}
 CLOUD = 'https://pmc-oa-opendata.s3.amazonaws.com'
 COLS = ['pmid', 'pmcid', 'tier', 'access', 'route', 'chars', 'table', 'sentence', 'total', 'tables_with_km',
         'table_noise'] + list(TERMS)

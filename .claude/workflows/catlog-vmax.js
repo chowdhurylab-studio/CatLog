@@ -65,13 +65,16 @@ const VOTES = {
 // lean catlog-reader agent type: these checks read blind (no database values in the task files).
 const CONTEXT = 'CatLog curation task (enzyme kinetics catalog, scientific research). '
 const task = (p) => `Task file: ${DIR}/work/vmax_${p}.task.json (if it does not exist, write nothing and report the problem "no task file"). `
-const run = (prompt, opts, model) => limited(() => agent(prompt, { agentType: 'catlog-reader', ...opts, ...(model ? { model } : {}) }))
+const MODEL = 'claude-opus-5-5'  // = catlog.AGENT_MODEL: every agent runs on it, whatever model the chat runs (CLAUDE.md Rules "One model")
+const run = (prompt, opts) => limited(() => agent(prompt, { agentType: 'catlog-reader', ...opts, model: MODEL }))
 // a result counts when it carries a verdict or votes: agents have put remarks in `problem`, so it never decides alone
 const usable = (r) => !!r && ((r.rows && r.rows.length > 0) || !!r.verdict)
-const again = async (step) => {  // a dead or empty agent is retried once on Sonnet (as catlog-batch)
+// an empty answer is asked once more on the same model; a stopped agent (a model refusal, the usage limit) is not, and
+// nothing runs on another model (catlog.AGENT_MODEL; the owner, 2026-12-08)
+const again = async (step) => {
   const a = await step()
   if (a && a.problem === 'no task file') return a
-  return usable(a) ? a : ((await step('sonnet')) || a)
+  return usable(a) || !a ? a : ((await step()) || a)
 }
 
 const check = (p) => again((model) => run(
@@ -96,14 +99,17 @@ const results = await pipeline(pmids,
       const vs = votes.map(x => x.rows.find(r => r.row_id === c.row_id)).filter(Boolean)
       return { ...c, votes: vs.length, refuted_by: vs.filter(x => x.refuted).length, reasons: vs.filter(x => x.refuted).map(x => x.reason) }
     })
+    // at least REFUTERS - MAX_REFUTED refuters must confirm: a refuter the model refused is no vote either way, so with
+    // one stopped a 1-1 split is not enough (with all 3 voting this is the old rule)
+    const keep = (c) => c.votes - c.refuted_by >= REFUTERS - MAX_REFUTED
     return { pmid: p, ...v, proposed, votes: votes.length,
-             survives: per.filter(c => c.votes >= 2 && c.refuted_by <= MAX_REFUTED),
-             refuted: per.filter(c => !(c.votes >= 2 && c.refuted_by <= MAX_REFUTED)) }
+             survives: per.filter(keep),
+             refuted: per.filter(c => !keep(c)) }
   })
 
 const ok = results.filter(Boolean)
 const survives = ok.flatMap(r => (r.survives || []).map(c => ({ pmid: r.pmid, ...c })))
-log(`${ok.length} of ${pmids.length} papers checked; ${survives.length} changes survived 3 refuters`)
+log(`${ok.length} of ${pmids.length} papers checked; ${survives.length} changes confirmed by at least ${REFUTERS - MAX_REFUTED} of ${REFUTERS} refuters`)
 return {
   papers: ok.map(r => ({ pmid: r.pmid, verdict: r.verdict, summary: (r.summary || '').slice(0, 160),
                          rate_is_a_maximal_rate: r.basis_check && r.basis_check.rate_is_a_maximal_rate,

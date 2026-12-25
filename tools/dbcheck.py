@@ -184,6 +184,22 @@ def unclaim(C, pmid):
     (C.WORK / CLAIM.format(pmid)).unlink(missing_ok=True)
 
 
+def refused_tasks(C):
+    """Claimed task files whose agent the model refused (Opus 5.5's safeguards stopped it: catlog.refused): set aside
+    in work/old/ and logged `dbcheck_refused`, so no later batch asks again and dbdiff writes no new task for the paper
+    (one model, catlog.AGENT_MODEL; the owner, 2026-12-08: a refused check is never asked of another model)."""
+    tasks = [p.name[len('dbcheck_'):-len('.task.json')] for p in C.WORK.glob('dbcheck_*.task.json')]
+    asked = [p for p in tasks if (C.WORK / CLAIM.format(p)).exists() and not (C.WORK / f'dbcheck_{p}.json').exists()]
+    since = {p: (C.WORK / CLAIM.format(p)).stat().st_mtime for p in asked}  # only the agent of the current claim counts
+    for pmid, cat in C.refused(asked, roles=('dbcheck',), since=since).items():
+        (C.WORK / 'old').mkdir(exist_ok=True)
+        t = C.WORK / TASK.format(pmid)
+        shutil.move(str(t), str(C.WORK / 'old' / f'{t.stem}.{int(time.time())}.json'))
+        unclaim(C, pmid)
+        C.log(pmid, 'dbcheck_refused', cat)
+        print(f'{pmid}: the check was refused by {C.AGENT_MODEL} ({cat}): task set aside, not asked again')
+
+
 def _order(p):
     return (not p.isdigit(), int(p) if p.isdigit() else 0, p)
 
@@ -223,6 +239,13 @@ def dbdiff(C, args):
         sys.exit('usage: catlog.py dbdiff PMID... [--reask] | --all [--small] | --pending [N]')
     if reask_too and '--all' in args:
         sys.exit('--reask asks again for named papers only (it would otherwise reopen every recorded correction)')
+    no = pmids & {e[1] for e in C.events() if e[2] == 'dbcheck_refused'}  # the model refused their check: not asked again
+    if no:
+        pmids -= no
+        print(f'left out {len(no)} papers whose check the model refused (log dbcheck_refused): '
+              f'{" ".join(sorted(no, key=_order)[:10])}', file=sys.stderr)
+        if not pmids:
+            return []
     held = pmids & C.locked()  # the method paper's test set: no task file, never in "papers to check"
     if held:
         pmids -= held
@@ -283,6 +306,7 @@ def dbdiff(C, args):
                                    'comment': d['comment'][:400]} for d in listed]
             tasks[r['pmid']].append(value)
     papers = {r['pmid']: r for r in csv.DictReader(open(C.PAPERS), delimiter='\t') if r['pmid'] in pmids}
+    notices = C.correction_notices(pmids)
     for pmid in sorted(pmids, key=_order):
         path = C.WORK / TASK.format(pmid)
         if not tasks.get(pmid):
@@ -296,6 +320,7 @@ def dbdiff(C, args):
         _write(path, {'pmid': pmid, 'title': papers.get(pmid, {}).get('title', ''), 'made': C.now(),
                       'instructions': 'prompts/dbcheck.md', 'text': f'texts/{pmid}.txt',
                       'supplement': f'texts/{pmid}.supp.txt' if supp.exists() else '',
+                      **({'correction_notices': notices[pmid]} if pmid in notices else {}),
                       'original_file': papers.get(pmid, {}).get('text_source', ''),
                       'glyph_warning': first if first.startswith('GLYPH WARNING') else '',
                       'values': sorted(tasks[pmid], key=lambda x: (DC.METRIC_ORDER.index(x['metric']), x.get('location', ''), x['row_id']))})
@@ -473,6 +498,7 @@ def record(C, paths):
     catlog_wrong needs no cause code (the codes describe database numbers).
     One log.tsv line per paper (`dbcheck`). A recorded file and its task go to work/old/. Task files given on the
     command line (a glob of work/dbcheck_*.json matches them) are skipped."""
+    refused_tasks(C)  # first: a claimed task whose agent the model refused is set aside (one model)
     paths = paths or sorted(C.WORK.glob('dbcheck_*.json'))  # none given: every verdict file in work/ (no shell glob)
     files = [Path(p) for p in paths if not str(p).endswith('.task.json')]
     if not files:
@@ -509,6 +535,14 @@ def record(C, paths):
             print(f'{p.name}: no "verdicts" list; not recorded'); continue
         if str(data.get('pmid') or pmid) != pmid:
             print(f"{p.name}: says pmid {data.get('pmid')}, the file name {pmid}; not recorded"); continue
+        off = C.off_model([p])
+        if off:  # its agent ran on another model or switched partway (catlog.AGENT_MODEL): not used, asked again
+            old.mkdir(exist_ok=True)
+            shutil.move(str(p), str(old / f'{p.stem}.off_model.{int(time.time())}.json'))
+            unclaim(C, pmid)
+            C.log(pmid, 'dbcheck_off_model', off[0][1])
+            print(f'{p.name}: not recorded: its agent ran on {off[0][1]} ({C.AGENT_MODEL} only); the task stays for a later batch')
+            continue
         rows_of = {r['row_id']: r for r in by_paper.get(pmid, [])}
         task_p = C.WORK / TASK.format(pmid)
         try:
@@ -540,7 +574,7 @@ def record(C, paths):
         missing = sorted(_expected(task) - given)
         if add:
             _append(tsv, add)
-        flags, nums = {}, paper_numbers(C, pmid) if add else frozenset()
+        flags, nums = {}, paper_numbers(C, pmid, task.get('correction_notices') or ()) if add else frozenset()
         asked = {x.get('row_id'): {k: v for k, v in x.items() if k not in ('row_id', 'recorded_before')}
                  for x in task.get('values') or [] if isinstance(x, dict)}
         for r in add:  # a flag for a person (recorded as written): one agent's evidence, with no second check
@@ -649,11 +683,12 @@ def _near(v, h, w):
     return any(abs(v - w * f) <= h + 1e-12 * abs(v) for f in FACTORS)
 
 
-def paper_numbers(C, pmid):
-    """Every number printed in the paper's text and supplement (catlog.printed_numbers), also with a space between
-    thousands ('57 000') read as one number; empty when the paper has no text."""
+def paper_numbers(C, pmid, notices=()):
+    """Every number printed in the paper's text and supplement, and in its correction notices' texts (the task's
+    `correction_notices`), as catlog.printed_numbers reads them, also with a space between thousands ('57 000') read as
+    one number; empty when the paper has no text."""
     try:
-        sq = C.squash(C.paper_text(pmid))
+        sq = C.squash('\n'.join([C.paper_text(pmid), *((C.ROOT / n).read_text() for n in notices)]))
     except OSError:
         return frozenset()
     return C.printed_numbers(sq) | C.printed_numbers(re.sub(r'(?<=\d) (?=\d{3}(?!\d|\.\d))', '', sq))

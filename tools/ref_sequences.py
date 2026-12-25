@@ -12,7 +12,7 @@ Idempotent: a file already present is kept (pass --refresh to fetch everything a
 .part file first and is renamed only when complete, so an interrupted run never leaves a truncated file.
 Usage: python3 tools/ref_sequences.py [--refresh]
 """
-import gzip, os, sys, time, urllib.request
+import gzip, sys, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,8 +27,8 @@ FILES = {
     'sec_ac.txt': UNIPROT + 'docs/sec_ac.txt',
     'delac_sp.txt': UNIPROT + 'docs/delac_sp.txt',
 }
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
 
 
 def size(path):

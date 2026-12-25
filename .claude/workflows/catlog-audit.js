@@ -26,7 +26,8 @@ const VERDICTS = {
   required: ['verdicts'],
 }
 
-const audit = (group, k, model) => agent(
+const MODEL = 'claude-opus-5-5'  // = catlog.AGENT_MODEL: every agent runs on it, whatever model the chat runs (CLAUDE.md Rules "One model")
+const audit = (group, k) => agent(
   `Scientific data curation for a enzyme-kinetics research catalog (published kcat/Km values only).
 You are an INDEPENDENT, READ-ONLY auditor for CatLog v2. Check each row below against the paper and try to refute it.
 Drop a row only when you can name what is wrong (with the table/row/column or sentence that shows it); a drop is
@@ -51,7 +52,10 @@ catlog-database-comparison*, details-*) and tools/site_patches/) or the old cata
 agreement with them is measured separately.
 For each row: the paper text is ${DIR}/texts/<pmid>.txt (plus ${DIR}/texts/<pmid>.supp.txt if it exists);
 the original PDF/XML is named in ${DIR}/papers.tsv
-(column text_source; grep "^<pmid>"). If a PDF table is garbled, re-render that page (pdftotext -f N -l N -layout)
+(column text_source; grep "^<pmid>"). A row with correction_notices belongs to a paper its authors corrected: read those
+files too (paths inside ${DIR}). What a notice corrects is what the paper prints, so a value in the unit or with the
+number a notice gives is right although the paper's own table still shows the old one.
+If a PDF table is garbled, re-render that page (pdftotext -f N -l N -layout)
 or render it to an image in /tmp and look at it. Stored units: kcat s^-1, Km mM, kcat/Km mM^-1 s^-1 (code-converted).
 ${typeof group[0] === 'string'
   ? `Your rows are the entries of the JSON array in ${FILE} whose row_id is one of: ${group.join(', ')}.
@@ -59,15 +63,19 @@ Read that file first and work only on those rows.`
   : `Rows:\n${JSON.stringify(group, null, 1)}`}
 Return one verdict per row_id, and write the same verdicts to ${DIR}/work/audit_${typeof group[0] === 'string' ? group[0] : group[0].row_id}.json as
 {"verdicts": [{"row_id": "...", "verdict": "keep|drop", "reason": "..."}]} (validate it with python3 -c "import json;json.load(open(...))").`,
-  { label: `audit${model ? '-' + model : ''}:${k}`, phase: 'Audit', schema: VERDICTS, ...(model ? { model } : {}) })
+  { label: `audit:${k}`, phase: 'Audit', schema: VERDICTS, model: MODEL })
 
 const GROUP = 4, LANES = Math.max(1, Math.min(9, Number(args && args.lanes) || 6))  // auditors live at once (the user, 2026-11-14: 6)
 const groups = idGroups.length ? idGroups : []
 for (let i = 0; !idGroups.length && i < rows.length; i += GROUP) groups.push(rows.slice(i, i + GROUP))
+const stoppedGroups = []
 const lanes = Array.from({ length: Math.min(LANES, groups.length) }, (_, k) => async () => {
   const out = []
   for (let i = k; i < groups.length; i += LANES) {
-    const r = (await audit(groups[i], i)) || (await audit(groups[i], i, 'sonnet'))  // a stopped auditor: other model
+    // a stopped auditor (a model refusal, the usage limit) is not retried on another model: CatLog audits on one model
+    // (catlog.AGENT_MODEL; the owner, 2026-12-08), so its group stays unaudited and the result says which
+    const r = await audit(groups[i], i)
+    if (!r) stoppedGroups.push(i)
     if (r) out.push(...r.verdicts)
   }
   return out
@@ -75,7 +83,9 @@ const lanes = Array.from({ length: Math.min(LANES, groups.length) }, (_, k) => a
 const verdicts = (await parallel(lanes)).filter(Boolean).flat()
 const drops = verdicts.filter(v => v.verdict === 'drop')
 log(`${verdicts.length} audited, ${drops.length} drop`)
+if (stoppedGroups.length) log(`${stoppedGroups.length} auditors stopped (a model refusal or the usage limit): groups ${stoppedGroups.join(', ')} unaudited`)
 return {
   verdicts,
+  ...(stoppedGroups.length ? { stopped: stoppedGroups.map(i => ({ group: i, row_ids: groups[i].map(x => typeof x === 'string' ? x : x.row_id) })) } : {}),
   record: verdicts.map(v => `python3 ${DIR}/catlog.py audited ${v.row_id} ${v.verdict} '${String(v.reason).replace(/'/g, "'\\''")}'`),
 }

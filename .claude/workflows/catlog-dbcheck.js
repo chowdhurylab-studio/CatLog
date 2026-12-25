@@ -16,10 +16,12 @@ if (!pmids.length) return { error: 'pass args.pmids (from: python3 catlog.py dbd
 const bad = pmids.filter(p => !/^(\d{1,9}|NP[0-9A-F]{8})$/.test(p))
 if (bad.length) return { error: `not paper ids (PMID or NP + 8 hex): ${bad.join(', ')}` }
 
-// the same agent rules as catlog-batch's readers: a dead or failed agent is retried once on Sonnet, and 3 dead steps
-// in a row (the session usage limit) stop new papers. Never the lean `catlog-reader` agent type: its instructions
+// the same agent rules as catlog-batch's readers: a stopped or failed agent is not retried on another model (one model,
+// catlog.AGENT_MODEL; the owner, 2026-12-08), and two stopped steps per lane in a row, at least 8 (the session usage limit), stop new
+// papers; dbcheck-record sets aside the task of a paper the model refused. Never the lean `catlog-reader` agent type: its instructions
 // forbid database values, which a task file holds by design.
-const run = (prompt, opts) => agent(prompt, opts)
+const MODEL = 'claude-opus-5-5'  // = catlog.AGENT_MODEL: every agent runs on it, whatever model the chat runs (CLAUDE.md Rules "One model")
+const run = (prompt, opts) => agent(prompt, { ...opts, model: MODEL })
 
 const DONE = {
   type: 'object',
@@ -35,7 +37,7 @@ const DONE = {
 // The task names prompts/dbcheck.md, never read.md or verify.md: these agents see database values by design and are
 // not readers (human_review.blind_check counts only reading agents).
 const CONTEXT = 'Scientific data curation for an enzyme-kinetics research catalog: check published kcat/Km values against one paper. '
-const check = (pmid, model) => run(
+const check = (pmid) => run(
   CONTEXT + FOLDER + 'If the paper is long, read the parts the task file points to (tables, the sentences quoted) first. ' +
   `Follow ${DIR}/prompts/dbcheck.md for ${/^\d+$/.test(pmid) ? 'PMID' : `paper (no PMID: identified by its DOI in ${DIR}/papers.tsv column 2)`} ${pmid}. ` +
   `Task file: ${DIR}/work/dbcheck_${pmid}.task.json (if it does not exist, write nothing and report the problem "no task file"). ` +
@@ -44,28 +46,26 @@ const check = (pmid, model) => run(
   `Keep any scratch file you make (scripts, notes, rendered page images) in a folder of your own named dbcheck-${pmid} ` +
   `inside your scratchpad directory (or /tmp), never under a shared name such as build.py: agents for other papers ` +
   `work in the same directory at the same time. Do not edit any other file. Report the number of verdicts.`,
-  { label: `dbcheck${model ? '-' + model : ''}:${pmid}`, phase: 'Database differences', schema: DONE, ...(model ? { model } : {}) })
-
-let dead = 0
-const DEAD_STOP = 3
-const stopped = () => dead >= DEAD_STOP
-const again = async (step) => {
-  const a = await step()
-  if (a && a.problem === 'no task file') return a  // nothing to check: not a dead agent, no retry
-  const r = a && !a.problem ? a : ((await step('sonnet')) || a)
-  dead = r && !r.problem ? 0 : dead + 1
-  return r
-}
+  { label: `dbcheck:${pmid}`, phase: 'Database differences', schema: DONE })
 
 // lanes take the next paper from one queue: never more than `lanes` agents live (the user's number, default 6)
 const LANES = Math.max(1, parseInt(args && args.lanes, 10) || 6)
+let dead = 0
+const DEAD_STOP = Math.max(8, 2 * LANES)
+const stopped = () => dead >= DEAD_STOP
+const again = async (step) => {
+  const r = await step()
+  if (r && r.problem === 'no task file') return r  // nothing to check: not a stopped agent
+  dead = r && !r.problem ? 0 : dead + 1
+  return r
+}
 const queue = [...pmids]
 const results = (await parallel(Array.from({ length: Math.min(LANES, pmids.length) }, () => async () => {
   const out = []
   while (queue.length && !stopped()) {
     const p = queue.shift()
-    const r = await again((model) => check(p, model))
-    out.push({ pmid: p, verdicts: r ? r.verdicts : null, problem: r ? r.problem : 'agent died twice: the task file stays (dbdiff --pending offers it again 3 h after its claim)' })
+    const r = await again(() => check(p))
+    out.push({ pmid: p, verdicts: r ? r.verdicts : null, problem: r ? r.problem : 'agent stopped (a model refusal or the usage limit): dbcheck-record sets a refused task aside; otherwise dbdiff --pending offers it again 3 h after its claim' })
     log(`${p} checked`)
   }
   return out

@@ -4,6 +4,7 @@ export const meta = {
   whenToUse: 'Resume with the args `python3 tools/nd_census.py next N` prints (tools/nd_census.py says why and how); `status` shows progress, `record` lists the yes papers at the end',
   phases: [{ title: 'Census', detail: 'one catlog-reader agent per group; verdicts in work/nd_census/group_<n>.json' }],
 }
+const MODEL = 'claude-opus-5-5'  // = catlog.AGENT_MODEL: every agent runs on it, whatever model the chat runs (CLAUDE.md Rules "One model")
 
 const CATLOG_ROOT = ''  // the CatLog folder (absolute path) used when args.root is not given; this copy sets none
 const ROOT = String((args && !Array.isArray(args) && args.root) || CATLOG_ROOT).replace(/\/+$/, '')
@@ -83,7 +84,7 @@ const lanes = Array.from({ length: LANES }, (_, i) => async () => {
   for (let k = i; k < groups.length; k += LANES) {
     if (dead >= DEAD_STOP) break
     const g = groups[k]
-    const r = await agent(PROMPT(g), { agentType: 'catlog-reader', schema: SCHEMA, label: `census ${g.n}`, phase: 'Census' })
+    const r = await agent(PROMPT(g), { agentType: 'catlog-reader', schema: SCHEMA, label: `census ${g.n}`, phase: 'Census', model: MODEL })
     if (!r || !Array.isArray(r.verdicts)) { dead++; out.push({ n: g.n, failed: true }); continue }
     dead = 0
     out.push({ n: g.n, verdicts: r.verdicts.map(v => ({ pmid: v.pmid, verdict: v.verdict })) })

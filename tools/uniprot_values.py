@@ -29,7 +29,7 @@ entries}), kept between runs as tools/ref_sequences.py keeps its files; --refres
 every 8 weeks; ~10,000 entries, ~2 MB, a minute or two). Prints what it kept and why it skipped the rest.
 Usage: python3 tools/uniprot_values.py [--refresh]
 """
-import gzip, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import gzip, json, re, sys, time, urllib.error, urllib.parse, urllib.request
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -43,8 +43,7 @@ OUT = ROOT / 'sources' / 'uniprot_values.tsv'
 API = 'https://rest.uniprot.org/uniprotkb/search'
 QUERY = '(reviewed:true) AND (cc_bpcp_kinetics:*)'
 FIELDS = 'accession,organism_name,ec,kinetics'
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
 
 
 # ---------------------------------------------------------------- download

@@ -57,6 +57,10 @@ def inline(el):
             pass
         elif name == 'hsp':
             out.append(' ')
+        elif name in ('cross-ref', 'cross-refs') and 'fn' in (ch.get('refid') or '').lower():
+            # a table's footnote mark set in plain type: JBC's 0.39 with note 2-a came out as '0.392-a'
+            mark = inline(ch)
+            out.append(mark if mark.lstrip().startswith('^') else script('^', mark))
         else:
             out.append(inline(ch))
         out.append(ch.tail or '')

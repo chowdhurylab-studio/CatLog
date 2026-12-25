@@ -69,7 +69,13 @@ METRICS = (('kcat', 'kcat', 'kcat_unit'), ('Km', 'km', 'km_unit'), ('kcat/Km', '
 AUDIT_CATS = ('value', 'substrate', 'variant', 'unit')  # rejections worth an audit when v2 holds the same value
 DB_REVIEW = 'db_review.jsonl'  # in HR: the databases pack's answers, merged (_db_ingest); `review dbstats` counts them
 DB_CHOICES = ('A', 'B', 'both', 'neither', 'cannot_tell')  # the page's keys 1-5
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
+
+
+def utc_day():
+    """Today in UTC, as the site dates its snapshot (manifest generated_at): the review site files and Stats' 'Counted'
+    and 'as of' dates use it, so a build made while the local date is a day ahead of UTC's no longer dates them a day after the
+    snapshot they are counted from (2026-12-09: 'Snapshot Dec 8' beside 'Counted Dec 9')."""
+    return time.strftime('%Y-%m-%d', time.gmtime())
 
 
 def _git_show(path):
@@ -2154,8 +2160,10 @@ def site():
     import catlog
     decisions = {r['key']: r for r in _decisions()}
     s = compare(write=True, quiet=True)
-    audited, decided = {}, {}
+    audited, decided, changed = {}, {}, {}
     for f in catlog.events():
+        if f[2] in ('unitfix', 'cellfix') and len(f) > 3:
+            changed[f[3]] = f[0][:10]  # the reviewer approved the number as it stood before (16306039's authors corrected a unit)
         if f[2] in ('audit_keep', 'audit_drop') and len(f) > 3:
             audited[f[3]] = 'kept' if f[2] == 'audit_keep' else 'dropped'
         if f[2] == 'review_decided' and len(f) > 4:  # judged against the paper: the fact, without the rule's name
@@ -2170,6 +2178,8 @@ def site():
                 'v2_approved_with_objection': 'human_disputed',
                 'agree': 'agrees_with_earlier_review', 'v2_different_value': 'differs_from_earlier_review',
                 'v2_has_same': 'earlier_review_rejected_this_value', 'stated_found': 'corrected_per_review'}.get(x['bucket'])
+        if mark == 'human_verified' and changed.get(x['v2_row_id'], '') > str(d.get('decided_at', ''))[:10]:
+            continue
         if mark:
             marks[x['v2_row_id']][mark].append({'metric': x['metric'], 'reviewed_on': str(d.get('decided_at', ''))[:10],
                                                 'comment': _clean_comment(d.get('comment')), 'category': x.get('category', ''),
@@ -2207,7 +2217,7 @@ def site():
     wide_p = ROOT / 'catlog_wide.jsonl'
     sha = hashlib.sha256(wide_p.read_bytes()).hexdigest() if wide_p.exists() else ''
     head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip()
-    SITE.write_text(json.dumps({'schema': 'catlog-v2-human-review/2', 'generated_on': time.strftime('%Y-%m-%d'),
+    SITE.write_text(json.dumps({'schema': 'catlog-v2-human-review/2', 'generated_on': utc_day(),
                                 'catalog': {'file': 'catlog_wide.jsonl', 'catalog_sha256': sha, 'v2_commit': head},
                                 'reviews_through': max((str(d.get('decided_at', ''))[:10] for d in decisions.values()), default=''),
                                 'stats': stats, 'measurements': out}, ensure_ascii=False, separators=(',', ':')))
@@ -2284,7 +2294,9 @@ def audit_detail():
                                         if rid not in sampled and e == 'audit_drop' and rid not in label)}
 
 
-SWEEP_COPY = re.compile(r"(?i)re-?read (?:duplicate|copy)|reworded|duplicate\b|same measurement as row")  # the value stays in another row
+# the value stays in another row; 'supplement re-read copy' is how supplement re-reads word it (2026-12-07/08: 13 such
+# drops had counted as CatLog's errors)
+SWEEP_COPY = re.compile(r"(?i)(?:supplement )?re-?read (?:duplicate|copy)|reworded|duplicate\b|same measurement as row")
 # a value right as its paper printed it, which the paper's authors corrected later in a correction notice (the corrected
 # value is stored under the notice's own PMID) or withdrew there: not CatLog's error (40465391 and its corrigendum
 # 41287407, 2026-11-17; tools/corrigendum.py)
@@ -2402,7 +2414,7 @@ def quality(s):
             extra.update(got if key == 'audit' else {key: got} if got else {})
         except Exception as e:
             print(f'  quality: {key} left out ({e})')
-    return {'as_of': time.strftime('%Y-%m-%d'), 'audit_values': audited, 'audit_wrong': wrong,
+    return {'as_of': utc_day(), 'audit_values': audited, 'audit_wrong': wrong,
             'audit_corrected': corrected,  # kept with their unit corrected (Stats: kept, corrected, removed as wrong)
             'audit_labels_corrected': labels,  # back under a corrected organism label, not wrong (2026-11-15; Stats' Figure 2: corrected)
             'compared_values_v1': a.get('v1_values_both'), 'compared_papers_v1': a.get('v1_papers_both'),
@@ -2500,7 +2512,7 @@ def _site_marks(decisions, v2_marked, bad, lines, wide, quality=None):
         if checked or note:
             marks[mid] = {'checked': full, **({'approved': approved} if approved else {}), **({'note': note} if note else {})}
     SITE_MARKS.write_text(json.dumps({
-        'schema': 'catlog-human-review-marks/1', 'generated_on': time.strftime('%Y-%m-%d'),
+        'schema': 'catlog-human-review-marks/1', 'generated_on': utc_day(),
         'semantics': 'checked: a human reviewer approved every kcat and Km this record prints (or, on a record read from the '
                      'paper by CatLog, the same values of the same paper, enzyme, substrate and variant in the review '
                      "of records of CatLog's earlier version), and its kcat/Km was approved too or follows from them "
@@ -2896,7 +2908,7 @@ def paper_access(pmids):
     import urllib.request, urllib.parse
     cache = json.loads(ACCESS.read_text()) if ACCESS.exists() else {}
     want = [p for p in pmids if 'is_oa' not in cache.get(p, {}) or 'year' not in cache.get(p, {})]  # no OpenAlex answer yet
-    ua = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+    from contact import UA as ua, param as contact  # the client name; a contact address only from .env
     changed = False
 
     def fact(w):
@@ -2907,8 +2919,8 @@ def paper_access(pmids):
     for i in range(0, len(digits), 50):
         try:
             d = json.loads(urllib.request.urlopen(urllib.request.Request(
-                'https://api.openalex.org/works?per-page=50' + (f'&mailto={CONTACT}' if CONTACT else '') + ''
-                '&select=ids,open_access,best_oa_location,publication_year&filter=pmid:' + '|'.join(digits[i:i + 50]), headers=ua), timeout=60).read())
+                'https://api.openalex.org/works?per-page=50' + contact('mailto')
+                + '&select=ids,open_access,best_oa_location,publication_year&filter=pmid:' + '|'.join(digits[i:i + 50]), headers=ua), timeout=60).read())
         except Exception:
             continue  # offline: the paper keeps CatLog's own route, asked again next build
         for w in d.get('results', []):
@@ -2924,7 +2936,7 @@ def paper_access(pmids):
         try:
             d = json.loads(urllib.request.urlopen(urllib.request.Request(
                 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi?dbfrom=pubmed&cmd=llinks&retmode=json'
-                '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else '') + '&' + '&'.join(f'id={p}' for p in ask[i:i + 50]), headers=ua), timeout=60).read())
+                '&tool=catlog' + contact() + '&' + '&'.join(f'id={p}' for p in ask[i:i + 50]), headers=ua), timeout=60).read())
         except Exception:
             continue  # offline: no free copy known this build (the paper counts as ISU), asked again next build
         found = {str(x.get('id')): [o['url']['value'] for o in x.get('objurls', []) if 'free resource' in (o.get('attributes') or [])

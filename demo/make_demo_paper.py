@@ -16,6 +16,9 @@ sys.path.insert(0, str(root))
 import catlog  # noqa: E402
 
 PMID = '99999901'
+# `add` uses a reader's or verifier's file only when it names the one model CatLog's agents run on (catlog.AGENT_MODEL):
+# the made-up files name it, though no model wrote them
+MODEL = getattr(catlog, 'AGENT_MODEL', 'demo-model')
 TEXT = """Demo kinetics of FooA, an invented enzyme (synthetic text for a code test)
 
 Results. FooA was assayed at pH 7.5 and 25 °C.
@@ -52,12 +55,12 @@ rows = [
     {**base, 'substrate': 'ADP', 'metric': 'Km', 'raw_value': '0.8 ± 0.1', 'raw_unit': 'mM', 'location': 'Table 2',
      'quote': 'ADP | 0.8 ± 0.1'},
 ]
-read = {'pmid': PMID, 'doi': '10.0000/demo', 'title': 'Demo kinetics of FooA', 'model': 'demo-model',
+read = {'pmid': PMID, 'doi': '10.0000/demo', 'title': 'Demo kinetics of FooA', 'model': MODEL,
         'note': 'synthetic paper', 'rows': rows}
 verdicts = [{'i': i, 'metric': r['metric'], 'raw_value': r['raw_value'], 'verdict': 'confirm',
              'reason': 'checked against ' + r['location'], 'on_page_image': False, 'fix': {}} for i, r in enumerate(rows)]
 verdicts[-1].update(verdict='reject', reason='Table 2 prints a Ki, not a Km')
-ver = {'pmid': PMID, 'model': 'demo-model', 'verdicts': verdicts, 'missed_count': 0, 'reason_if_empty': ''}
+ver = {'pmid': PMID, 'model': MODEL, 'verdicts': verdicts, 'missed_count': 0, 'reason_if_empty': ''}
 
 with catlog.Queue() as q:
     q.set(PMID, status='reading', doi='10.0000/demo', title='Demo kinetics of FooA')

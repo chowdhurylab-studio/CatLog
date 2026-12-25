@@ -70,6 +70,18 @@
    in the record's condition_flags, so the Table download and the site's caution filter have it.
 12. --publication-years (site_release.publication_years, written by `site build`; tools/publication_years.py): CatLog's
    values per publication year beside BRENDA's, as the manifest's summary.publication_years (round 16 brief section 1).
+13. The enzyme's curated reaction (Rhea's, else BRENDA's, else the substrate's own structure, else SABIO-RK's entry for
+   the record's paper; some records of a cofactor take their own paper's BRENDA or SABIO-RK entry instead) that holds a record's substrate and its products (site_release.REACTION_FIELDS: reaction,
+   reaction_display, products_source, rhea_id, rhea_found_by, brenda_ec, brenda_found_by, sabio_entry, sabio_found_by,
+   reaction_license, products, stoichiometry, reaction_balance, reaction_completed, reaction_as_written, products_reason;
+   catlog.py export, tools/products.py and tools/stoichiometry.py for a CatLog v2 record, the merge's
+   site_release.base_products for one of the earlier version) reach its record and the Full data; reaction,
+   products_source, rhea_id and reaction_completed also its Table row, as optional text the Browse index carries for the
+   CSV of Browse's results. The manifest's summary.distributions.reaction_license counts the
+   records whose reaction keeps SABIO-RK's terms, for the README.
+14. What a re-read record's paper says the enzyme makes (site_release.PAPER_PRODUCT_FIELDS; catlog.py export,
+   tools/paper_products.py) reaches its record and the Full data; the names (paper_product, paper_product_full_name) also
+   its Table row, as optional text the Browse index carries for its Product search and the CSV of its results.
 
 Run under realkcat's .venv (site_release.build does):
 
@@ -100,7 +112,7 @@ V2_LICENSE = "CC BY 4.0 (CatLog compilation); quoted paper text remains the publ
 CHECKED = set()  # (7.) record keys a human reviewer checked, from --human-marks
 DB_STATS = {}  # (10.) from --database-stats
 PUB_YEARS = {}  # (12.) from --publication-years
-TALLY = {'accepted_basis': Counter(), 'source_license': Counter()}  # (7., 8.) for the manifest
+TALLY = {'accepted_basis': Counter(), 'source_license': Counter(), 'reaction_license': Counter()}  # (7., 8., 13.) for the manifest
 
 
 # ---- 4. older records' proof notes: facts only ----
@@ -108,6 +120,17 @@ V2_METHOD = 'catlog_v2_read_and_independent_verify'  # site_release.V2_METHOD
 V2_EXTRA = ('substrate_chebi', 'substrate_inchikey', 'substrate_pubchem_cid', 'smiles_source', 'taxon_id', 'organism_source',
             'ec_source', 'kcat_err', 'km_err', 'kcat_over_km_err')  # = site_release.V2_EXTRA (2026-10-27: smiles_source
 # and ec_source were missing here, so the Full data and the values file had them empty although the export fills them)
+# (13.) the enzyme's curated reaction and its products (= site_release.REACTION_FIELDS): the record and the Full data;
+# reaction, products_source, rhea_id and reaction_completed (= site_release.REACTION_TABLE) also the Table download, which
+# the Browse index carries as optional text (scripts/build-catlog-viewer-index.py OPTIONAL_TEXT_FIELDS) for its CSV
+REACTION_FIELDS = ('reaction', 'reaction_display', 'products_source', 'rhea_id', 'rhea_found_by', 'brenda_ec', 'brenda_found_by',
+                   'sabio_entry', 'sabio_found_by', 'reaction_license', 'products', 'stoichiometry', 'reaction_balance',
+                   'reaction_completed', 'reaction_as_written', 'products_reason')
+REACTION_TABLE = ('reaction', 'products_source', 'rhea_id', 'reaction_completed')
+# (14.) what the paper says the enzyme makes (= site_release.PAPER_PRODUCT_FIELDS, PAPER_PRODUCT_TABLE): likewise
+PAPER_PRODUCT_FIELDS = ('paper_product', 'paper_product_full_name', 'paper_product_quote', 'paper_product_location',
+                        'paper_product_from', 'paper_product_model', 'paper_product_check')
+PAPER_PRODUCT_TABLE = ('paper_product', 'paper_product_full_name')
 TALK = re.compile(  # the old pipeline describing its own export, catalog, checks, selection and inference
     r"\bexport(?:ed|s|'s|-ready)?\b|\bcatalog(?:'s)?\b|\b(?:this|current|the)(?: \w+_\w+| catalog)? identity\b"
     r"|\bcurrent (?:kcat|km|value|row)|\bas evidence\b|\bevidence only\b|\bno ratio\b|\bstores? no\b|\bstored\b|\bstrict\b"
@@ -528,7 +551,16 @@ def patch(se):
             changed = corrections(detail)
             if changed:
                 row['corrections'] = changed
+        for f in REACTION_FIELDS + PAPER_PRODUCT_FIELDS:  # (13., 14.) every record (a re-read one's from the export, an
+            # earlier one's reaction joined in the merge, site_release.base_products); the Table download only its optional
+            # text, REACTION_TABLE and PAPER_PRODUCT_TABLE
+            if detail.get(f) not in (None, '', []):
+                row[f] = detail[f]
+                if f in REACTION_TABLE + PAPER_PRODUCT_TABLE:
+                    summary[f] = detail[f]
         TALLY['source_license'][row.get('source_license') or ''] += 1
+        if row.get('reaction_license'):  # (13.) a reaction under its source's own terms (SABIO-RK's)
+            TALLY['reaction_license'][row['reaction_license']] += 1
         note = se._public_field_text(detail.get('condition_note'))
         if note:  # the record, and the summary the Table download and the viewer records are copied from
             row['condition_note'] = summary['condition_note'] = note

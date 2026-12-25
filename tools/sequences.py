@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from enrich import ACC, AA3, bulk_fasta, genus_species, parse_variant  # noqa: E402
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = ROOT / 'sources' / 'ref'
@@ -32,8 +33,6 @@ TEXTS = ROOT / 'texts'
 SEQ_DIR = ROOT / 'enrich' / 'seq'
 PDB_DIR = ROOT / 'enrich' / 'pdb'
 LOOKUPS = ROOT / 'enrich' / 'protein_lookups.json'
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
 UNIPROT = 'https://rest.uniprot.org'
 NCBI = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/'
 SIFTS_XML = 'https://ftp.ebi.ac.uk/pub/databases/msd/sifts/split_xml/'
@@ -46,7 +45,7 @@ OTHER_PDB_MAX = 40  # other structures of the accession tried as numbering frame
 _last = [0.0]
 
 
-def _get(url, gap=0.25):
+def _get(url, gap=0.25, timeout=60):
     """Body (b'' allowed: UniProt answers an inactive entry with an empty 200), or None for 400/404/410.
     Anything else raises RuntimeError, so network trouble is never mistaken for 'not found'."""
     for attempt in range(4):
@@ -55,7 +54,7 @@ def _get(url, gap=0.25):
             time.sleep(wait)
         _last[0] = time.time()
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code in (400, 404, 410):
@@ -122,16 +121,31 @@ def _fasta(path):
 
 
 def sprot():
-    """Swiss-Prot: accession -> (sequence, organism as printed after OS=)."""
+    """Swiss-Prot: accession -> (sequence, organism as printed after OS=). Its protein names are kept apart (names())."""
     def build():
         f = REF / 'uniprot_sprot.fasta.gz'
-        out = {}
+        out, names = {}, {}
         if f.exists():
             for acc, head, seq in _fasta(f):
                 m = re.search(r' OS=(.*?) OX=', head)
                 out[acc] = (seq, m.group(1) if m else '')
+                n = re.match(r'>\S+\s(.*?) OS=', head)
+                names[acc] = n.group(1) if n else ''
+        _local['sprot_names'] = names
         return out
     return _once('sprot', build)
+
+
+def names(acc):
+    """The protein names UniProt gives an accession, offline: Swiss-Prot's recommended name ('Genome polyprotein'), and
+    for another entry the names its cached REST entry holds; [] when neither is on disk."""
+    global _lookups
+    base = acc.split('-')[0]
+    sprot()
+    found = [_local['sprot_names'][base]] if _local.get('sprot_names', {}).get(base) else []
+    if _lookups is None:
+        _lookups = json.loads(LOOKUPS.read_text()) if LOOKUPS.exists() else {}
+    return found + list((_lookups.get('entry', {}).get(base) or {}).get('names') or [])
 
 
 def varsplic():
@@ -357,6 +371,36 @@ def entry(acc):
     return _cached('entry', acc, fetch)
 
 
+_chains_failed = set()
+
+
+def chains(acc):
+    """A polyprotein's chains as UniProt names them, each with its own EC numbers (REST .json proteinDescription.contains,
+    cached): [{'names': [full, short and alternative names], 'ecs': [...]}], [] for an entry with none or not found.
+    SARS-CoV-2's P0DTD1: '3C-like proteinase nsp5' / '3CL-PRO' / 'Main protease' / 'Mpro' / 'nsp5' is EC 3.4.22.69.
+    An entry whose lookup failed is not asked again in the same run (RuntimeError at once)."""
+    base = acc.split('-')[0]
+    if base in _chains_failed:
+        raise RuntimeError(f'lookup failed earlier in this run: {base}')
+
+    def fetch():
+        raw = _get(f'{UNIPROT}/uniprotkb/{base}.json?fields=protein_name')
+        if not raw:
+            return []
+        out = []
+        for c in json.loads(raw).get('proteinDescription', {}).get('contains', []):
+            parts = [c.get('recommendedName', {})] + c.get('alternativeNames', [])
+            names = [n['fullName']['value'] for n in parts if n.get('fullName')]
+            names += [s['value'] for n in parts for s in n.get('shortNames', [])]
+            out.append({'names': names, 'ecs': [x['value'] for n in parts for x in n.get('ecNumbers', [])]})
+        return out
+    try:
+        return _cached('chains', base, fetch)
+    except (RuntimeError, ValueError):
+        _chains_failed.add(base)
+        raise
+
+
 def check_active(acc):
     """{'acc': the current accession or '', 'status', 'note', 'uniparc'}. Swiss-Prot and sec_ac.txt answer offline;
     TrEMBL accessions need one REST call. MERGED into one entry -> that entry; DEMERGED / DELETED -> acc '' with the
@@ -460,10 +504,21 @@ def uniprot_ecs(acc):
     return _cached('ec', acc, fetch)
 
 
+_enzyme_down = [0.0]  # ENZYME is not asked again before this time
+
+
 def transferred_to(ec):
-    """ECs an old EC number was transferred to (ExPASy ENZYME 'Transferred entry'), cached; [] for a current EC."""
+    """ECs an old EC number was transferred to (ExPASy ENZYME 'Transferred entry'), cached; [] for a current EC. When
+    ENZYME does not answer, RuntimeError at once for the next 10 minutes (the enzyme waits for the next enrich): each
+    lookup took 4 minutes, with every other export, site build and publish waiting for that one (2026-12-22)."""
     def fetch():
-        raw = _get(f'https://enzyme.expasy.org/EC/{ec}.txt')
+        if time.time() < _enzyme_down[0]:
+            raise RuntimeError(f'ENZYME does not answer: EC {ec} waits for the next enrich')
+        try:
+            raw = _get(f'https://enzyme.expasy.org/EC/{ec}.txt', timeout=20)
+        except RuntimeError:
+            _enzyme_down[0] = time.time() + 600
+            raise
         de = ' '.join(l[5:] for l in (raw or b'').decode('utf-8', 'replace').splitlines() if l.startswith('DE'))
         return re.findall(r'\d+\.\d+\.\d+\.\d+', de) if 'Transferred entry' in de else []
     return _cached('ec_moved', ec, fetch)

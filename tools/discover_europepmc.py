@@ -35,13 +35,13 @@ such abstract-tier papers were not enzyme kinetics, 3 of 11 elsewhere were): exp
 Writes sources/discovered_km_<YYYYMMDD>.txt/.tsv (+ later, flag columns). About an hour (the km_body query pages 89k hits).
 Usage: python3 tools/discover_europepmc.py km [--hits DIR]   (--hits: reuse a run's raw hits, DIR/hits_<query>.json)
 """
-import csv, json, os, re, sys, time, urllib.parse, urllib.request
+import csv, json, re, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
-SEARCH = 'https://www.ebi.ac.uk/europepmc/webservices/rest/search'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA  # noqa: E402  (the client name; a contact address only from .env)
+SEARCH ='https://www.ebi.ac.uk/europepmc/webservices/rest/search'
 TERMS = '(kcat OR "k cat" OR "turnover number") AND (Km OR "K m" OR Michaelis)'
 SCOPE = 'SRC:MED AND NOT PUB_TYPE:review'
 QUERIES = {

@@ -11,7 +11,9 @@ In the CatLog folder (this repository). This command is the user's request to ru
    that are not the ones on disk.
    No Workflow tool (switched off on some accounts): start the same auditors yourself with the Agent tool, one per
    4 rows, at most 3 live, with the prompt in `.claude/workflows/catlog-audit.js`; each writes
-   `work/audit_<first row_id>.json`.
+   `work/audit_<first row_id>.json`. An auditor the model refused (Opus 5.5's safeguards) is not run on another model
+   (CLAUDE.md Rules "One model"): the result's `stopped` names its group, whose rows stay unaudited; say so in step 4,
+   and `audit-record` refuses a verdict file an auditor wrote on another model or after a switch.
 3. Record the verdicts: `python3 catlog.py audit-record work/audit_*.json` (both modes: it reads every verdict file,
    records each verdict and sets the file aside). A drop moves the row to rejected.jsonl. A kept value a database
    check had called wrong opens that difference again (it writes the paper's dbcheck task file). When the drop reason is a

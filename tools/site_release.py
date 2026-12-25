@@ -34,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 
 from release_tree import release_tree  # the staged folder's fingerprint (cloudflare/stage.py and publish.py check it)
+import reaction_text  # a reaction line as the site writes it (reaction_display; cloudflare/pages.py too)
 
 ROOT = Path(__file__).resolve().parent.parent
 OLD = Path(os.environ.get('REALKCAT_DIR') or ROOT / 'realkcat')  # the earlier CatLog system: the website build needs it (README: settings)
@@ -55,18 +56,32 @@ QUALIFIER = ((re.compile(r'^(apparent|app\b)', re.I), 'apparent'), (re.compile(r
              (re.compile(r'^(calculated|derived) from', re.I), 'calculated'))  # a reader note's leading word -> a fixed
 HILL_N = re.compile(r'\b(?:n|h|nH|n_H)\s*=\s*(\d+(?:\.\d+)?(?:\s*±\s*\d+(?:\.\d+)?)?)')  # label; the note itself is never published
 METRIC_FIELD = {'kcat': ('kcat', 's^(-1)'), 'Km': ('km', 'mM'), 'kcat/Km': ('kcat_over_km', 's^(-1)*mM^(-1)')}
-OLIGO = r'(?:subunit|monomer|dimer|trimer|tetramer|hexamer|octamer|dodecamer|oligomer)s?'
+# 'per homodimer', 'per protomer', 'per dimeric enzyme' too (the sweep of 2026-12-05: 133 records of 21 papers had no label)
+OLIGO = r'(?:homo|hetero)?(?:subunit|protomer|monomer|dimer|trimer|tetramer|hexamer|octamer|dodecamer|oligomer)(?:s|ic)?'
 PER = re.compile(r'\bper\b[^;]{0,30}?\b(?:' + OLIGO + r'|active sites?|heme|FAD)\b|half-of-the-sites|\bbasis\b|'
                  r'\b(?:for|assuming)\b[^;]{0,40}\b(?:monomers?|subunits?)\b', re.I)
 BASIS = ((re.compile(r'not stated', re.I), 'the paper does not say per subunit or per oligomer'),
          (re.compile(r'active[- ]site', re.I), 'per active site'), (re.compile(r'\bheme\b', re.I), 'per heme'),
-         (re.compile(r'\bFAD\b'), 'per FAD'), (re.compile(r'\b(subunit|monomer)s?\b', re.I), 'per subunit'),
-         (re.compile(r'\b(dimer|trimer|tetramer|hexamer|octamer|dodecamer|oligomer)s?\b', re.I), 'per {}'))
+         (re.compile(r'\bFAD\b'), 'per FAD'),
+         (re.compile(r'\b(?:homo|hetero)?(subunit|protomer|monomer)(?:s|ic)?\b', re.I), 'per subunit'),
+         (re.compile(r'\b(?:homo|hetero)?(dimer|trimer|tetramer|hexamer|octamer|dodecamer|oligomer)(?:s|ic)?\b', re.I), 'per {}'))
 SUBSTITUTION = re.compile(r'[A-Z]\d{1,4}[A-Z]')
 LOCAL_FILE = re.compile(rb'[\w.-]*(?:_text\.txt|_jats\.xml|_pmc_article\.html|_asm_pdf\.pdf|_viewer_download\.pdf)'
                         rb'(?:,? (?:text )?lines \d+(?:-\d+)?)?')  # 'pmid_16778015_pmc_html_text.txt lines 313-337'
 LOCAL_HINT = (b'_text.txt', b'_jats.xml', b'_pmc_article.html', b'_asm_pdf.pdf', b'_viewer_download.pdf')  # every LOCAL_FILE match holds one: a cheap pre-test (the regex alone took 7 min per build)
 V2_METHOD = 'catlog_v2_read_and_independent_verify'  # the site's review note keys on it (assets/catlog-static.js)
+# Older database text read as Latin-1 once: 'Temp=25Â°C', 'Ã¨' for 'è' (12,239 in the base, mostly SKiD's notes; the
+# review of 2026-12-05). In the base's escaped JSON a two-byte UTF-8 character shows as two escapes; _merge puts it back.
+MOJIBAKE = re.compile(rb'\\u00c([23])\\u00([89ab][0-9a-f])')
+# A base record whose name was only its UniProt accession ('UniProt C0IR58', 3,175 on the site, nearly all SKiD's) takes
+# its one EC's accepted name, as the base's other records named after their EC do; one named after its EC from the first
+# line only of a name ExPASy wraps ('2-oxoglutarate/L-arginine monooxygenase/decarboxylase (succinate-', 153 records)
+# takes the whole name (the review of 2026-12-05).
+ACCESSION_NAME = re.compile(r'UniProt [A-Z0-9]{6,10}')
+# UniProt's kinetics notes put a value's assay conditions after the substrate ('ATP (at pH 8.5 and 30 degrees Celsius)',
+# 1,086 base records showing temperature 'Not recorded'): they go to the record's pH and temperature where these are
+# empty or the same; a record whose own pH or temperature differs keeps the name as it is (the sweep of 2026-12-05)
+AT_CONDITIONS = re.compile(r'\s*\(at pH (\d+(?:\.\d+)?)(?:(?:,| and)(?: at)? (\d+(?:\.\d+)?) degrees Celsius)?\)$')  # also 'and at 70', ', 25'
 
 
 def basis(segments):
@@ -227,14 +242,75 @@ def _base_units(row):
     return changed
 
 
+STRONG_EVIDENCE = {'ECO:0000269', 'ECO:0000303', 'ECO:0000305'}  # experiment, author statement, curator inference
+
+
+def _side_activity_names():
+    """{UniProt accession: {'name': its recommended name, 'main': the ECs of that name, 'side': the ECs only its
+    alternative names carry}} from sources/ref/uniprot_kinetics.json.gz (the Swiss-Prot entries with kinetics): a base
+    record named after its EC where that EC is only an alternative name's of its protein takes the protein's name (the
+    sweep of 2026-12-05: rat 4-hydroxyphenylpyruvate dioxygenase was named 'mRNA m(6)A methyltransferase' after
+    2.1.1.348, a by-similarity alternative name), when UniProt gives that EC only by similarity or prediction and the
+    name's own EC with evidence. Its EC stays as listed."""
+    path = ROOT / 'sources' / 'ref' / 'uniprot_kinetics.json.gz'
+    if not path.exists():
+        return {}
+    out = {}
+    with gzip.open(path, 'rt', encoding='utf-8') as fh:
+        for e in json.load(fh).get('entries') or []:
+            pd = e.get('proteinDescription') or {}
+            rec = pd.get('recommendedName') or {}
+            name = ((rec.get('fullName') or {}).get('value') or '').strip()
+            main = {x.get('value') for x in rec.get('ecNumbers') or []}
+            # an alternative name's EC UniProt gives only by similarity or prediction (no experiment, author or curator
+            # statement): the protein's measured kinetics are not of it (an experimental one can be: L-methionine
+            # gamma-lyase's homocysteine desulfhydrase keeps that name)
+            weak = lambda x: bool(x.get('evidences')) and all(v.get('evidenceCode') not in STRONG_EVIDENCE for v in x['evidences'])
+            side = {x.get('value') for n in pd.get('alternativeNames') or [] for x in n.get('ecNumbers') or [] if weak(x)} - main
+            if name and main and side:
+                out[e.get('primaryAccession')] = {'name': name, 'main': main, 'side': side}
+    return out
+
+
+def _base_name(row, ec_names, side_named):
+    """A base record's name (the review of 2026-12-05): a name that is only its UniProt accession takes its EC's accepted
+    name, a name after a by-similarity side activity the protein's name, the first line of a wrapped EC name the whole
+    name. The exporter builds the shown name from enzyme_name and enzyme_name_source (realkcat's
+    data_store._enzyme_display_name; it never reads enzyme_display_name), so both pairs are set. Returns whether the row
+    changed."""
+    shown = str(row.get('enzyme_display_name') or '')
+    ec = str(row.get('ec_number') or '').strip()
+    named = label = ''
+    if row.get('enzyme_label_source') == 'uniprot_fallback' and ACCESSION_NAME.fullmatch(shown):
+        named, label = ec_names.get(ec, ''), 'ec_name_fallback'
+    elif row.get('enzyme_label_source') == 'ec_name_fallback' and shown:
+        whole = ec_names.get(ec, '')
+        own = side_named.get(str(row.get('uniprot_id') or '').strip(), {})
+        if ec in own.get('side', ()) and ec not in own.get('main', ()):  # named after a side activity
+            named, label = own['name'], 'protein_name_fallback'
+        elif len(whole) > len(shown) and whole.startswith(shown):  # the first line of a wrapped name
+            named, label = whole, 'ec_name_fallback'
+    if not named:
+        return False
+    row['enzyme_name'], row['enzyme_name_source'] = named, label
+    row['enzyme_display_name'], row['enzyme_label_source'] = named, label
+    return True
+
+
 def _merge():
     """Base minus the rows of v2's finished papers and the rows with no kcat, Km or kcat/Km (placeholder rows of the old
     database import: a record holds up to three of those values, 2026-11-03), plus v2's rows. A base row's values go out
-    in the catalog units (_base_units), and one left with none of the three is left out too. Runs under realkcat's .venv
-    (see build)."""
+    in the catalog units (_base_units), and one left with none of the three is left out too; a base row carries the
+    reaction fields base_products() gave its identity. Runs under realkcat's .venv (see build)."""
     papers = set(json.loads((BUILD / 'v2_papers.json').read_text()))
     first_pmid = _exporter_helpers()
     want = {p.encode() for p in papers}
+    with open(ROOT / 'cloudflare' / 'ec_names.tsv', newline='', encoding='utf-8') as fh:  # BRENDA 2026.1's recommended names
+        ec_names = {r['ec']: r['name'] for r in csv.DictReader(fh, delimiter='\t')
+                    if r['name'] and not re.match(r'(?:transferred|deleted)\b', r['name'], re.I)}
+    unmangle = lambda m: b'\\u%04x' % ((0xC0 if m.group(1) == b'3' else 0x80) | (int(m.group(2), 16) & 0x3F))
+    side_named = _side_activity_names()
+    prods = json.loads(BASE_PRODUCTS.read_text()) if BASE_PRODUCTS.exists() else {}  # base_products(), this build's
     kept = dropped = dropped_accepted = empty = empty_accepted = 0
     with open(BASE, 'rb') as src, open(BUILD / 'merged' / 'verified_catlog.jsonl', 'wb') as out:
         for line in src:
@@ -246,15 +322,37 @@ def _merge():
                     continue
             if any(h in line for h in LOCAL_HINT) and LOCAL_FILE.search(line):  # a few old rows name a local file: not published
                 line = LOCAL_FILE.sub(b'(saved paper text)', line)
+            if b'\\u00c' in line:
+                line = MOJIBAKE.sub(unmangle, line)
             row = json.loads(line)
+            ident = base_identity(row)  # as the base file holds it, before the rewrites below
             rewrite = _base_units(row)
+            # a temperature below 0 °C is a slip of the earlier extraction (a mutant's label read as kelvin: K204A as
+            # 204 K, shown as -69.1 °C; 5 base rows; the sweep of 2026-12-05): no temperature rather than a wrong one
+            if isinstance(row.get('temperature_k'), (int, float)) and row['temperature_k'] < 273.15:
+                row['temperature_k'] = None
+                rewrite = True
+            rewrite = _base_name(row, ec_names, side_named) or rewrite
             if all(row.get(k) in (None, '') for k in ('kcat', 'km', 'kcat_over_km')):
                 empty += 1
                 empty_accepted += row.get('verification_status') in ('verified', 'corrected')
                 continue
             name = row.get('substrate_name')
+            at = AT_CONDITIONS.search(name) if isinstance(name, str) and '(at pH' in name else None
+            if at:
+                ph, kelvin = float(at[1]), (round(float(at[2]) + 273.15, 2) if at[2] else None)
+                same = lambda have, want, tol: have in (None, '') or (isinstance(have, (int, float)) and abs(have - want) <= tol)
+                if same(row.get('ph'), ph, 1e-6) and (kelvin is None or same(row.get('temperature_k'), kelvin, 0.01)):
+                    row['substrate_name'] = name = name[:at.start()]
+                    row['ph'] = ph if row.get('ph') in (None, '') else row['ph']
+                    if kelvin is not None and row.get('temperature_k') in (None, ''):
+                        row['temperature_k'] = kelvin
+                    rewrite = True
             if isinstance(name, str) and ';' in name and _clean_substrate(name) != name:
                 row['substrate_name'] = _clean_substrate(name)
+                rewrite = True
+            if prods.get(ident):  # the record's reaction and products, or why it has none (base_products)
+                row.update(prods[ident])
                 rewrite = True
             if rewrite:
                 line = (json.dumps(row, ensure_ascii=False) + '\n').encode()
@@ -327,14 +425,18 @@ def _unit_reading(corr, ev, metric):
 def _num(v, n=None):
     """A converted value as text without a float's trailing '.0' (1030.0 -> 1030) and without e-notation: below 0.001
     or from 10^7 up as 'mantissa × 10^exponent' (8.4e-05 -> '8.4 × 10^-5'; the page sets ^-5 as a superscript).
-    With n (the value's significant figures) a printed trailing zero stays: 310.0 -> '310.0', 8.2e-4 -> '8.20 × 10^-4'."""
+    With n (the value's significant figures) a printed trailing zero stays: 310.0 -> '310.0', 8.2e-4 -> '8.20 × 10^-4',
+    5000 to 2 -> '5.0 × 10^3'."""
     if not isinstance(v, (int, float)) or isinstance(v, bool):
         return v
     if v and (abs(v) < 1e-3 or abs(v) >= 1e7):
         mant, exp = f'{v:.{n - 1 if n else 5}e}'.split('e')  # up to 6 significant digits
         return f"{mant if n else mant.rstrip('0').rstrip('.')} × 10^{int(exp)}"
-    if n and 'e' not in (s := f'{v:#.{n}g}'):  # 'e' when the figures end before the decimal point (12000 to 2): plain
+    if n and 'e' not in (s := f'{v:#.{n}g}'):
         return s.rstrip('.')
+    if n:  # the figures end before the decimal point (5000 to 2): '5.0 × 10^3', as from 10^7 up (1,586 values had shown
+        mant, exp = f'{v:.{n - 1}e}'.split('e')  # '5 × 10^3' for a printed '5.0'; the sweep of 2026-12-05)
+        return f"{mant} × 10^{int(exp)}"
     if isinstance(v, float):
         s = repr(v)
         return s[:-2] if s.endswith('.0') else s
@@ -510,33 +612,90 @@ def _seq_note(w):
 ASIDE = re.compile(r"\bread as\b|presumabl|probabl|\blikely\b|assum|\bseems?\b|appears? to|inferr|interpret|\bwe\b|"
                    r"(?-i:\bI (?:read|think|take|took|assume|infer|interpret|treat|count|chose|use|used|have|am|would|could)\b)|"
                    r"\bthe reader\b|\bverifier\b|"  # an inference; what the paper prints or omits is a fact and stays
-                   r"provided text|not part of the (?:provided )?text|\bnot in this text\b|pinned down|\bwhich repeats\b|"
-                   r"the table columns give|\bso the (?:assay )?\w+ is\b", re.I)  # the reader's prompt and process words
+                   r"provided text|not part of the (?:provided )?text|\bnot in (?:this text|the text provided)\b|pinned down|\bwhich repeats\b|"
+                   r"the table columns give|\bso the (?:assay )?\w+ is\b|"
+                   r"\bOCR\b|text layer|\bglyphs?\b|illegible|\bprinted ['‘\"]", re.I)  # the reader's prompt and process words
+# (the last line, the sweep of 2026-12-05: '(exponent illegible in the OCR text)', "(printed 'Haynes-Wolf')": remarks on
+# the reading, 326 accepted records' Assay lines; 'glyph' a word of its own, never glyphosate)
 # such words closing a clause of a fact: the clause goes, the fact stays ('given only in the Supporting Information,
 # which is not part of the provided text', '..., so the assay temperature is not pinned down', '..., not in this text',
 # 'given only in the Supplementary Methods, which are not in the provided text': 4 values on 2026-10-20 that stopped a
-# build at its leak check)
-PROMPT_CLAUSE = re.compile(r',\s*(?:which (?:is|are) )?not (?:part of the (?:provided )?|in (?:this|the provided) )text\b|'
-                           r',\s*so the (?:assay )?\w+ is not pinned down\b', re.I)
-GUESS = re.compile(r'\b(?:presumabl\w*|probabl\w*|likely)\b', re.I)  # a segment that guesses goes whole
+# build at its leak check; '..., which is not part of the text provided', '..., which is not in the text provided',
+# '0.02 M NH4Cl as the OCR text reads')
+PROMPT_CLAUSE = re.compile(r',\s*(?:which (?:is|are) )?not (?:(?:part of the (?:provided )?|in (?:this|the provided) )text'
+                           r'(?: provided)?|in the text provided)\b|'
+                           r',\s*so the (?:assay )?\w+ is not pinned down\b|'
+                           r'(?<=[^\s(]),?\s+as (?:the )?OCR(?: text)? reads(?: it)?(?=\s*(?:[;,)]|$))', re.I)
+GUESS = re.compile(r'\b(?:presumabl\w*|probabl\w*|likely|apparently)\b', re.I)  # a segment that guesses goes whole
 SEG = re.compile(r'; (?![^()]*\))')  # '; ' outside parentheses
 PROCESS = re.compile(r'\bin (?:this|the) sentence\b|\btaken from (?:the )?(?:Results|Methods|Discussion|main text|text)\b', re.I)
 
 
-def _facts(text, removed=None):
+# a name's remark on the reading, not on the enzyme (the sweep of 2026-12-05: 86 accepted records in 13 papers):
+# 'Oncorhynchus mykiss (rainbow trout; printed as Salmo gairdneri)', 'mutant of ref. 15 (mutation not named in this
+# paper)', 'naphthylphosphate (alpha/beta prefix illegible in OCR)'
+NAME_ASIDE = re.compile(r'\bOCR\b|text layer|illegible|\bprinted as\b|\bnot (?:named|printed|given|stated) in this paper\b', re.I)
+
+
+def _name_facts(name):
+    """A name without its remarks on the reading: in each bracket, the '; '-parts that make one go, and the bracket
+    with them when nothing is left; the rest of the name stays as written."""
+    text = str(name or '')
+    if not NAME_ASIDE.search(text):
+        return text
+    def keep(m):
+        parts = [x for x in m.group(2).split('; ') if not NAME_ASIDE.search(x)]
+        return f"{m.group(1)}({'; '.join(parts)})" if parts else ''
+    return re.sub(r'(\s*)\(([^()]*)\)', keep, text).strip()
+
+
+def _part_facts(part):
+    """One '; '-part of a parenthetical that holds an aside (_facts with `parts`): as written when the part holds none;
+    the words before its closing ', '-parts when each of those starts with an aside or a guess ('modified Clinkenbeard
+    method, printed "λ 304 Å"' -> 'modified Clinkenbeard method'); else '' (an aside inside its words takes the part)."""
+    if not (ASIDE.search(part) or GUESS.search(part)):
+        return part
+    clauses, at, starts = _split_top(part, r',\s+'), 0, []
+    for c in clauses:
+        starts.append(at := part.index(c, at))
+        at += len(c)
+    cut = len(clauses)
+    while cut and (ASIDE.match(clauses[cut - 1].lstrip()) or GUESS.match(clauses[cut - 1].lstrip())):
+        cut -= 1
+    if not cut or cut == len(clauses) or any(ASIDE.search(c) or GUESS.search(c) for c in clauses[:cut]):
+        return ''
+    return part[:starts[cut]].rstrip(', ')
+
+
+def _facts(text, removed=None, parts=False):
     """The reader's text without its asides: a parenthetical whose words carry an inference or reading marker (ASIDE),
-    and a '; '-segment that starts with one. What the paper states stays ('(source not stated)', '(Table 2 footnote b)').
-    `removed` (a list) collects what was taken out, for counting."""
+    and a '; '-segment that starts with one, guesses or says where the reader looked ('in this sentence'). What the paper
+    states stays ('(source not stated)', '(Table 2 footnote b)'). With `parts` (the not-detected and refused files'
+    conditions, 2026-12-15: the whole parenthetical had taken buffers, pH and assays with it) only the parenthetical's
+    '; '-parts that carry one go (_part_facts: '(metal form not stated, presumably native [ZnZn(AAP)])' -> '(metal form
+    not stated)'), and the Methods a dropped segment quotes stay ('hydroxy acid not named in the sentence (Methods
+    standard assay: 3 mM 3-HP, ...)' -> 'Methods standard assay: 3 mM 3-HP, ...'). Records keep the whole rule: there a
+    longer part pushes out the words of a grey note that tell records apart (6986375's pH ranges). `removed` (a list)
+    collects what was taken out, for counting."""
     if removed is not None:
         removed += [m.group(0) for m in PROMPT_CLAUSE.finditer(text)]
     text = PROMPT_CLAUSE.sub('', text)
     parked = []
+    def unpark(t):
+        while '\0' in t:
+            t = re.sub('\0(\\d+)\0', lambda p: parked[int(p.group(1))], t)
+        return t
     def park(m):  # innermost parentheses first; a kept one is parked, so an outer one is judged on its own words
-        if ASIDE.search(m.group(2)):
+        inner = m.group(2)
+        if ASIDE.search(inner):
+            pieces = _split_top(inner, r'; ') if parts else [inner]
+            kept = [_part_facts(p) if parts else '' for p in pieces]
             if removed is not None:
-                removed.append(re.sub('\0(\\d+)\0', lambda p: parked[int(p.group(1))], m.group(0)).strip())
-            return ''
-        parked.append(m.group(0))
+                removed.extend(unpark(p[len(k):].lstrip(', ')).strip() for p, k in zip(pieces, kept) if k != p)
+            if not any(kept):
+                return ''
+            inner = '; '.join(k for k in kept if k)
+        parked.append(f'{m.group(1)}({inner})')
         return f'\0{len(parked) - 1}\0'
     while (new := re.sub(r'(\s*)\(([^()]*)\)', park, text)) != text:
         text = new
@@ -545,13 +704,13 @@ def _facts(text, removed=None):
         s = re.sub(r'^[\s,]+', '', s).strip()  # '(aside), 1 mM DTT' -> '1 mM DTT'
         if s and (ASIDE.match(s) or GUESS.search(s) or PROCESS.search(s)):
             if removed is not None:
-                removed.append(s)
+                removed.append(unpark(s))
+            if parts and not (ASIDE.match(s) or GUESS.search(s)):  # where the reader looked: the Methods it quotes stay
+                segs += [parked[int(i)].strip()[1:-1] for i in re.findall('\0(\\d+)\0', s)
+                         if re.match(r'\s*\(Methods\b', parked[int(i)])]
         elif s:
             segs.append(s)
-    text = '; '.join(segs)
-    while '\0' in text:
-        text = re.sub('\0(\\d+)\0', lambda p: parked[int(p.group(1))], text)
-    return text
+    return unpark('; '.join(segs))
 
 
 # ASCII stand-ins the reader typed, as a curated table prints them: '100 uM' -> '100 µM', '50-ul' -> '50-µL', '37 C' ->
@@ -586,11 +745,36 @@ def _conditions(w):
     return '; '.join(out)
 
 
+def _cosubstrate_part(w):
+    """'cosubstrate X' as a record's assay text gives it, '' when it has none; its own '; '-list joined with ', ', as
+    the record panel cuts the whole at '; '."""
+    cos = str(w.get('cosubstrate') or '').strip().replace('; ', ', ')
+    return f'cosubstrate {cos}' if cos else ''
+
+
+def _file_conditions(row):
+    """The conditions column of the not-detected and refused files: the reader's conditions cleaned as the records' are
+    (_facts with parts, _plain, _marks, _kinetic), then the cosubstrate as a record's assay text gives it, a charge's
+    last '-' raised as there (HCO3⁻). The files had left the cosubstrate out (2026-12-16): 157 records not detected or
+    bound read as copies of another, e.g. 12220660's amino acids tested with glyoxylate and with pyruvate. The record
+    panel takes a last '; '-part 'cosubstrate ...' (lower case) for the cosubstrate (the app's
+    notDetectedConditionParts), so a record with none of its own has a reader's part that starts so written
+    'Cosubstrate ...' (16461673's '...; cosubstrate specificity', the review of 2026-12-16)."""
+    cos = _cosubstrate_part(row)
+    cond = _facts(row.get('conditions') or '', parts=True)
+    if not cos:
+        cond = re.sub(r'(^|; )cosubstrate(?=\s)', r'\1Cosubstrate', cond)
+    text = _kinetic(_marks(_plain('; '.join(x for x in (cond, cos) if x))))
+    return re.sub(r'(?<=[A-Za-z0-9])-$', '⁻', text) if cos else text
+
+
 def _assay_parts(w):
-    """The reader's assay conditions as published: conditions, cosubstrate and preparation."""
+    """The reader's assay conditions as published: conditions, cosubstrate and preparation. A cosubstrate's or
+    preparation's own '; '-list is joined with ', ', as the record panel cuts the whole at '; ' (the sweep of 2026-12-05:
+    the later parts of 12,602 preparations and 1,374 cosubstrates were listed under Assay)."""
     cond = _conditions(w)
-    parts = [x for x in (cond, f"cosubstrate {w['cosubstrate']}" if w.get('cosubstrate') else '') if x]
-    prep = _facts((w.get('preparation') or '').strip())  # native / recombinant / tissue: rows can differ only in this
+    parts = [x for x in (cond, _cosubstrate_part(w)) if x]
+    prep = _facts((w.get('preparation') or '').strip()).replace('; ', ', ')  # native / recombinant / tissue: rows can differ only in this
     if prep and prep.lower() not in cond.lower():
         parts.append(f'preparation: {prep}')
     return parts
@@ -601,12 +785,29 @@ WHERE = re.compile(r'(?:(?:Supplementary|Suppl\.?) )?(?:Table|Fig(?:ure)?\.?|Sch
 NOTE_MAX = 60  # characters: the grey line under the substrate (its tooltip repeats it)
 
 
+def _split_top(text, sep):
+    """text cut at `sep` (a regex) only outside brackets, however deeply nested: SEG and COMMA look only for the next
+    ')', so 'His6-tagged (pQE-30 MRGS(His)6 leader; Ni-NTA purified)' was cut inside its outer bracket (67 accepted
+    records' grey notes; the sweep of 2026-12-05)."""
+    parts, depth, last = [], 0, 0
+    for m in re.finditer(r'[()\[\]]|' + sep, text):
+        c = m.group(0)
+        if c in '([':
+            depth += 1
+        elif c in ')]':
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            parts.append(text[last:m.start()])
+            last = m.end()
+    return parts + [text[last:]]
+
+
 def _pieces(text):
-    """A '; '-list cut into its smallest parts: '; ' and ', ' outside parentheses; a part in parentheses alone loses
+    """A '; '-list cut into its smallest parts: '; ' and ', ' outside brackets; a part in parentheses alone loses
     them, and a part's closing ';' or ',' goes."""
     out = []
-    for seg in SEG.split(text or ''):
-        for x in COMMA.split(seg):
+    for seg in _split_top(text or '', r'; '):
+        for x in _split_top(seg, r',\s+'):
             x = x.strip().rstrip(';,').strip()
             if re.fullmatch(r'\(([^()]*)\)', x):
                 x = x[1:-1].strip()
@@ -705,8 +906,13 @@ def condition_notes(pairs):
             if len(set(notes)) == len(notes):
                 break
         for (w, r), note in zip(group, notes):
+            # a part another part of the note holds goes ('NADPH; cosubstrate NADPH, oxygen', '0.27 μM full-length
+            # PHGDH; full-length PHGDH': 732 notes; the sweep of 2026-12-05)
+            parts = note.split('; ') if note else []
+            note = '; '.join(x for i, x in enumerate(parts)
+                             if not any(j != i and x.lower() in y.lower() and (x.lower() != y.lower() or j < i) for j, y in enumerate(parts)))
             if note:  # a charge sign ending it survives the exporter's text strip, as in v2_row
-                r['condition_note'] = re.sub(r'(?<=[A-Za-z0-9])-(?=; |$)', '⁻', note)
+                r['condition_note'] = re.sub(r'(?<=[A-Za-z0-9])-(?=; |$)', '⁻', _kinetic(_marks(note)))
 
 
 # ---- each value against the enzyme databases (catlog_wide database_check, tools/dbcompare.py), as fixed phrases ----
@@ -800,6 +1006,115 @@ def _unit_sup(text):
     s = re.sub(r'(?<![\w.])(\d+(?:\.\d+)?)e([+-]?)0*(\d+)\b', lambda m: f"{m[1]} × 10^{'-' if m[2] == '-' else ''}{m[3]}", str(text))
     s = re.sub(r'(?<![A-Za-z])(s|sec|min|h|hr|[mµμunp]?M)\s?[−–-]\s?1(?![\d.])', r'\1⁻¹', _sup(s))  # also after '¹': 's⁻¹mM−1'
     return re.sub(r'(?<![A-Za-z])u(?=M\b|M⁻)', 'µ', s)
+
+
+MARK_SUP = str.maketrans('0123456789+-', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻')
+MARK_SUB = str.maketrans('0123456789+-', '₀₁₂₃₄₅₆₇₈₉₊₋')
+MARK_SIGN = {'+': '+', '-': '-', '−': '-', '–': '-', '—': '-'}
+# a braced group of digits and signs only, the digits perhaps cut by ',', ':', '.' or '/' ('2-', '7,8,9', '4:0', '0.5',
+# '1-359', '−60'): raised or lowered whole
+MARK_WHOLE = re.compile(r'[+−–—-]*\d+(?:[-–,:./][+−–—-]?\d+)*[+−–—-]*|[+−–—-]+')
+MARK_WORD = re.compile(r'\^|[_^]\{')  # a word with a caret or a braced mark is written in marks throughout
+# Words no rule writes right (the review of 2026-12-15), written as listed before the rules run: in 11705403 a raised p
+# is a 2′-phosphate, and on the line 'p*ApApAp' would name the 3′-phosphate the paper also measures (the reader's full
+# names write 'A(2′p)'); in 24379406 a raised I and II label the motif's two cysteines, and on the line 'CIGPCII' would
+# read as seven residues
+MARK_LISTED = {'p*ApApA^p': 'p*ApApA(2′p)', 'pApApA^p': 'pApApA(2′p)', 'C^IGPC^II': 'CᴵGPCᴵᴵ', 'C^IPHC^II': 'CᴵPHCᴵᴵ'}
+MARK_LISTED_WORD = re.compile(r'(?<![\w*^])(?:%s)(?![\w^])' % '|'.join(map(re.escape, MARK_LISTED)))
+
+
+def _mark_shift(x, table):
+    return ''.join(MARK_SIGN.get(c, c) for c in x).translate(table)
+
+
+def _mark_group(m):
+    """'^{x}' or '_{x}' (_marks): x raised or lowered whole when it is digits and signs; else the marks go and x stays as
+    written, except leading digits that would run into a number before them, or a leading residue range, which are
+    raised or lowered ('11639^{347CNDAHYSALH}' -> '11639³⁴⁷CNDAHYSALH', 'WRN^{1-1092/E84A}' -> 'WRN¹⁻¹⁰⁹²/E84A')."""
+    table, x = MARK_SUP if m[1] == '^' else MARK_SUB, m[2]
+    if MARK_WHOLE.fullmatch(x):
+        return _mark_shift(x, table)
+    lead = re.match(r'\d+(?:([-–])\d+)?(?![\d.,:])', x)
+    if lead and (lead[1] or m.string[max(m.start() - 1, 0):m.start()].isdigit()):
+        return _mark_shift(lead[0], table) + x[lead.end():]
+    return x
+
+
+def _mark_phrase(m):
+    """'^{x y}' or '_{x y}' (_marks): a braced mark that holds a space, so it never closes in one word. Digits and signs
+    are raised or lowered whole ('s^{− 1}' -> 's⁻¹'); a lowered phrase loses its marks ('K_{m, app}' -> 'Km, app'); a
+    raised one stands after a space ('wt^{wt HRP}' -> 'wt wt HRP', 'OCH1^{4/8 HRP}' -> 'OCH1 4/8 HRP': 26404235's
+    strains, which run on would read as one word, 2026-12-22)."""
+    tight = re.sub(r'\s+', '', m[2])
+    if MARK_WHOLE.fullmatch(tight):
+        return _mark_shift(tight, MARK_SUP if m[1] == '^' else MARK_SUB)
+    apart = m[1] == '^' and m.start() and not m.string[m.start() - 1].isspace()
+    return (' ' if apart else '') + m[2].strip()
+
+
+def _marks_word(w, bare):
+    tex, written = bool(MARK_WORD.search(w)), w
+    sup = lambda x: _mark_shift(x, MARK_SUP)
+    sub = lambda x: _mark_shift(x, MARK_SUB)
+    w = re.sub(r'(?<![A-Za-z])mc\^\{?2\}?(?=\d)', 'mc²', w)  # a mycobacterial strain: mc²155, mc²4517 (the 2 only)
+    while (new := re.sub(r'([\^_])\{([^{}]*)\}', _mark_group, w)) != w:  # innermost first
+        w = new
+    if re.search(r'[\^_]\{', w):  # a braced mark that does not close ('NAD^{+'): as written, so test_landing.py's
+        return written            # marks_checks names it (never a stray '{'); one holding a space: _mark_phrase
+    w = re.sub(r'\^\(([+−–—-]?\d+(?:[-–][+−–—-]?\d+)?)\)', lambda m: sup(m[1]), w)  # '0.5^(0-7)'
+    w = re.sub(r'\^(\d*(?:\+\+?|[−–—-]))(?![\w({]|\.\d)', lambda m: sup(m[1]), w)  # a charge: NAD^+, Mn^++, SO4^2-
+    w = re.sub(r'\^([+−–—-]?\d+(?:\.\d+)?)(?!\d|\.\d)', lambda m: sup(m[1]), w)  # a power or locant: 10^-4, N^2, ^518G
+    w = w.replace('^', '')  # any other caret (letters, a prime or a Greek letter raised: M^pro, 3^′, MglB^ΔN) goes
+    if tex:  # every underscore of such a word is a mark: it goes, and the digits after it are lowered
+        return re.sub(r'_(\d+(?:\.\d+)?)', lambda m: sub(m[1]), w).replace('_', '')
+    if bare:  # a count lowered, never a range or half a decimal ('Hera_1–419' is a name, 'CHI_0.5' goes whole)
+        w = re.sub(r'(?:(?<=[A-Z])|(?<=[()\[\]]))_(\d{1,3}(?:\.\d+)?)(?![\d_]|\.\d|[a-z]+[\d_]|–\d)', lambda m: sub(m[1]), w)
+        w = re.sub(r'(?<=[a-z])_(\d{1,2}(?:\.\d+)?)(?![\d_]|\.\d|[a-z]+[\d_]|–\d)', lambda m: sub(m[1]), w)
+        w = re.sub(r'(?<=P)_i\b', 'i', w)
+    return w
+
+
+def _marks(text, bare=True):
+    """A name or assay line as a page prints it: a reader's TeX-like marks as characters (the sweeps of 2026-12-05 and
+    2026-12-14). A charge ('NAD^+' -> 'NAD⁺', 'SO4^{2-}' -> 'SO4²⁻', 'Mn^++' -> 'Mn⁺⁺'), a power, locant or residue range
+    raised ('10^-4' -> '10⁻⁴', 'N^2-EtG' -> 'N²-EtG', '[^{14}C]' -> '[¹⁴C]', '^{1-359}' -> '¹⁻³⁵⁹'), a braced count, range
+    or list lowered ('F_{420}', 'KPC_{30-293}' -> 'KPC₃₀₋₂₉₃', 'C_{7,8,9}' -> 'C₇,₈,₉'); any other braced group or caret
+    loses its marks, its text as written ('M^{pro}' -> 'Mpro', 'tRNA^{Phe}' -> 'tRNAPhe', 'AK_{Sc}' -> 'AKSc',
+    'MglB^{ΔN}' -> 'MglBΔN', "3^′" -> "3′"), leading digits that would run into a number before them or a leading residue
+    range raised ('11639^{347CNDAHYSALH}' -> '11639³⁴⁷CNDAHYSALH', 'WRN^{1-1092/E84A}' -> 'WRN¹⁻¹⁰⁹²/E84A'); M.
+    smegmatis 'mc^24517' -> 'mc²4517'. In a word (between spaces) written with a caret or a braced mark every underscore
+    is a mark too ('K_M^app' -> 'KMapp', 'EctRNA_f^{Met}_1' -> 'EctRNAfMet₁', 'Gly_{12}Ser_4' -> 'Gly₁₂Ser₄'). Elsewhere, with
+    `bare` (names, substrates, Assay lines and notes), a bare count is lowered: after a capital or a bracket (1 to 3
+    digits: 'H_2O_2', 'F_420H_2', '(Gly-Pro-Hyp)_5') or a small letter (1 or 2: 'His_6', 'b_5'), a decimal whole
+    ('CHI_0.5' -> 'CHI₀.₅'), never after a digit, before another digit or '_', before small letters running on into a
+    digit or '_', or before a range (a family, locus or construct name keeps its underscore: 'AA5_2', 'Tfu_0875',
+    'SO_1234', 'AFUA_6g12080', 'IN_10aa_wt', 'Hera_1–419'); 'P_i' -> 'Pi'. A variant or organism (bare=False) keeps every
+    bare underscore: there 'HsKYNase_66', 'variant_1' and 'HF130_AEPn_1' are names. Anything else stays as written.
+    A word MARK_LISTED names is written as listed first ('p*ApApA^p' -> 'p*ApApA(2′p)', 'C^IGPC^II' -> 'CᴵGPCᴵᴵ')."""
+    s = str(text or '')
+    if '^' not in s and '_' not in s:
+        return s
+    s = MARK_LISTED_WORD.sub(lambda m: MARK_LISTED[m[0]], s)
+    s = re.sub(r'([\^_])\{([^{}]*\s[^{}]*)\}', _mark_phrase, s)  # a braced mark holding a space, before the words
+    return ''.join(_marks_word(w, bare) if w and not w.isspace() else w for w in re.split(r'(\s+)', s))
+
+
+# The kinetic symbols a reader writes with a bare letter subscript (_kinetic): each symbol with the subscripts the
+# shown texts of 2026-12-14 give it, and n_H, k_off and k_on, which that day's decision names. Constants (K), rate
+# constants (k), rates (V, v), the total enzyme (E_t) and the Hill coefficient (n_H); not 'V_final' (a volume), nor the
+# other symbols there ('S_C/O', 'i_max', 'Y_L', 'M_r', 'c_eff'), which stay as written
+KINETIC = {'K': 'm M m1 m2 Mapp d D i I ia iA IA ip IS SI SS a A b p C O O2 CO2 BA Mn NAD NADH Lys Sacc α-Kg glycolate oxygen',
+           "K'": 'a', 'k': 'cat obs obsd app a b ex eff elim hyd basal rev off on', 'V': 'max G',
+           'v': 'init i ss enz2 acceptor water', 'E': 't T', 'n': 'H'}
+KINETIC_SYMBOL = re.compile(r"(?<![\w'′])(?:%s)(?![\w'′])" % '|'.join(sorted(
+    (re.escape(f'{symbol}_{sub}') for symbol, subs in KINETIC.items() for sub in subs.split()), key=len, reverse=True)))
+
+
+def _kinetic(text):
+    """An Assay line, grey note or file's conditions (after _marks) with its kinetic symbols' underscores gone (KINETIC:
+    'K_m' -> 'Km', 'k_cat/K_M' -> 'kcat/KM', 'V_max' -> 'Vmax', '[E_T]' -> '[ET]'). Never a name, a printed line or a
+    location: there the same shape is a locus or construct name ('UPO_sac', 'MGL_Pp', 'LinB_UT')."""
+    return KINETIC_SYMBOL.sub(lambda m: m[0].replace('_', '', 1), str(text or ''))
 
 
 def _commas(text):
@@ -1670,6 +1985,13 @@ NOT_DETECTED_COLUMNS = ('data_id', 'snapshot_date', 'record_key', 'pubmed_id', '
 REPORTED = {'not_detected': 'not detected', '<': 'below', '>': 'above'}  # catlog_bounds censored -> the download's words
 
 
+def _paper_order(line):
+    """A bounds line's place in the not-detected download: by paper (PMIDs by number, then other paper IDs such as the NP
+    stand-ins by text), then by the line itself as before, so the same rows give the same bytes."""
+    p = str(json.loads(line).get('pubmed_id', '')).strip()
+    return ((0, int(p), '') if p.isascii() and p.isdigit() else (1, 0, p)), line
+
+
 def not_detected_csv(bounds, out_dir, manifest, record_keys, shown):
     """Write the not-detected download from the export's catlog_bounds.jsonl (bounds) into out_dir as
     catlog-not-detected.<sha12>.csv.gz (UTF-8 CSV, gzip without a name or time) and return its manifest entry, or None
@@ -1683,18 +2005,21 @@ def not_detected_csv(bounds, out_dir, manifest, record_keys, shown):
             io.TextIOWrapper(gz, encoding='utf-8', newline='') as fh:
         cw = csv.DictWriter(fh, NOT_DETECTED_COLUMNS, lineterminator='\n')
         cw.writeheader()
-        for line in sorted(l for l in open(bounds, encoding='utf-8') if l.strip()):  # the same rows give the same bytes
+        # by paper (2026-12-14): gzip finds a paper's repeated words only with its lines together (3 MB; by value ID 11 MB)
+        for line in sorted((l for l in open(bounds, encoding='utf-8') if l.strip()), key=_paper_order):
             b = json.loads(line)
             if str(b.get('pubmed_id')) not in shown or b.get('censored') not in REPORTED:
                 continue
             unit = METRIC_FIELD.get(b['metric'], (None, None))[1]
             cw.writerow({'data_id': data_id, 'snapshot_date': date,
                          'record_key': record_keys.get(b.get('measurement_id') or '', ''),
-                         'pubmed_id': b['pubmed_id'], 'doi': b.get('doi') or '', 'enzyme': b.get('enzyme_name') or '',
+                         # names, construct and conditions as the records show them (_marks; 2026-12-14): the app
+                         # shows them for the records not detected or bound
+                         'pubmed_id': b['pubmed_id'], 'doi': b.get('doi') or '', 'enzyme': _marks(b.get('enzyme_name')),
                          'ec_number': b.get('ec_number') or '',
-                         'organism': b.get('organism') or '', 'uniprot_id': b.get('uniprot_id') or '',
-                         'variant': b.get('variant') or '', 'construct': b.get('construct') or '',
-                         'substrate': b.get('substrate_name') or '', 'parameter': b['metric'],
+                         'organism': _marks(b.get('organism'), bare=False), 'uniprot_id': b.get('uniprot_id') or '',
+                         'variant': _marks(b.get('variant'), bare=False), 'construct': _marks(b.get('construct')),
+                         'substrate': _marks(b.get('substrate_name')), 'parameter': b['metric'],
                          'reported': REPORTED[b['censored']], 'limit_value': _csv_num(b.get('bound')),
                          'limit_unit': UNIT_TEXT[unit] if b.get('bound') is not None and unit and b.get('bound_unit') in
                          (None, '', catlog_unit(b['metric'])) else (b.get('bound_unit') or '') if b.get('bound') is not None else '',
@@ -1703,7 +2028,10 @@ def not_detected_csv(bounds, out_dir, manifest, record_keys, shown):
                          'location': LOCAL_PATH.sub('', b.get('location') or ''),
                          'printed_line': _no_stamp((b.get('quote') or '').translate(PDF_GLYPHS)),
                          'ph': _csv_num(b.get('ph')), 'temperature_c': _csv_num(b.get('temperature_c')),
-                         'conditions': b.get('conditions') or '', 'note': b.get('metric_note') or '',
+                         # the conditions cleaned as the refused file's are (2026-12-14): the reader's asides go, the
+                         # facts beside them stay (_facts with parts, 2026-12-15); the cosubstrate after them (2026-12-16)
+                         'conditions': _file_conditions(b),
+                         'note': b.get('metric_note') or '',
                          'value_id': b.get('row_id') or '',
                          **_trail(stamp := (b.get('provenance') or {}).get(b['metric']), (stamp or {}).get('how', 'stamped'))})
             n += 1
@@ -1874,11 +2202,12 @@ REFUSED_CODES = ((re.compile(r'^verifier_reject\b'), 'second_check'),
 # anywhere, 'reprint' had labelled a paper's own repeats as earlier papers' and its rows printed under a wrong label)
 # superseded (2026-11-17, the Europe PMC chat: 40465391's 40 values its authors' corrigendum 41287407 recalculated):
 # right as first printed, so never "found it wrong"; human_review.catlog_errors leaves them out of CatLog's own errors too;
-# withdrawn (2026-11-17, the same chat's correction-notice rule): a value a correction withdraws with no replacement
+# withdrawn (2026-11-17, the same chat's correction-notice rule): a value a correction withdraws with no replacement;
+# copy also takes a supplement re-read's 'supplement re-read copy' (2026-12-08: 13 had read "found it wrong")
 REMOVED_CODES = ((re.compile(r"^superseded by the authors'? correction\b", re.I), 'superseded'),
                  (re.compile(r"^withdrawn by the authors'? correction\b", re.I), 'withdrawn'),
-                 (re.compile(r'^(?:re-read (?:copy|duplicate)|duplicate\b|reprint of [0-9a-f]{16}|copy of (?:table \S+ )?row\b|'
-                             r'same measurement as row\b)', re.I), 'copy'),
+                 (re.compile(r'^(?:(?:supplement )?re-read (?:copy|duplicate)|duplicate\b|reprint of [0-9a-f]{16}|'
+                             r'copy of (?:table \S+ )?row\b|same measurement as row\b)', re.I), 'copy'),
                  (re.compile(r'^(?:reprint(?:ed)?\b|printed again from\b|(?:kcat|km|kcat/km) reprinted from\b)', re.I), 'reprinted'),
                  (re.compile(r'^(?:ref\.? \d+|[A-Z][\w-]+(?: et al\.?)?,? \d{4}) \([^)]*\bPMID\b'), 'reprinted'))
 REASON = {'second_check': 'The second AI check refused it against the paper.',
@@ -2005,10 +2334,12 @@ def refused_csv(rejected, out_dir, manifest, shown, stored, backfill=None, label
         line = {'data_id': data_id, 'snapshot_date': date, 'value_id': r.get('row_id') or '', 'refused': refused,
                 'refused_on': str((r.get('dropped') if r.get('dropped') else r.get('checked')) or '')[:10],
                 'reason_code': code, 'reason': reason, 'pubmed_id': pmid if pmid.isdigit() else '',
-                'doi': re.sub('[‐-―−]', '-', r.get('doi') or ''), 'enzyme': r.get('enzyme') or '',
-                'ec_number': r.get('ec') or '', 'organism': r.get('organism') or '', 'uniprot_id': r.get('uniprot') or '',
-                'variant': r.get('variant') or '', 'construct': r.get('construct') or '',
-                'substrate': r.get('substrate') or '', 'parameter': r.get('metric') or '',
+                # names, construct and conditions as the values file gives them (_marks; 2026-12-14)
+                'doi': re.sub('[‐-―−]', '-', r.get('doi') or ''), 'enzyme': _marks(r.get('enzyme')),
+                'ec_number': r.get('ec') or '', 'organism': _marks(r.get('organism'), bare=False),
+                'uniprot_id': r.get('uniprot') or '',
+                'variant': _marks(r.get('variant'), bare=False), 'construct': _marks(r.get('construct')),
+                'substrate': _marks(r.get('substrate')), 'parameter': r.get('metric') or '',
                 'reported': REPORTED.get(r.get('censored') or '', ''),
                 'as_printed': _kept(_readable(_printed_text(r.get('raw_value'), r.get('raw_unit'),
                                                             r.get('unit_for_conversion') or ''), stand_ins.get(pmid)))[0],
@@ -2016,7 +2347,8 @@ def refused_csv(rejected, out_dir, manifest, shown, stored, backfill=None, label
                 'location': LOCAL_PATH.sub('', r.get('location') or ''),
                 'printed_line': '' if img or unfound else _line(r.get('quote'), stand_ins.get(pmid)),
                 'page_image': 'yes' if img else '', 'ph': _csv_num(r.get('pH')),
-                'temperature_c': _csv_num(r.get('temperature_C')), 'conditions': _plain(_facts(r.get('conditions') or '')),
+                'temperature_c': _csv_num(r.get('temperature_C')),
+                'conditions': _file_conditions(r),
                 **_trail(stamp, how)}
         when = (line['refused_on'], line['refused'] == 'removed later')  # a value refused more than once: its latest
         if line['value_id'] not in latest or when >= latest[line['value_id']][0]:
@@ -2173,6 +2505,352 @@ def _kept(text):
 # its rows must share one schema for the frozen site's viewer index)
 V2_EXTRA = ('substrate_chebi', 'substrate_inchikey', 'substrate_pubchem_cid', 'smiles_source', 'taxon_id', 'organism_source',
             'ec_source', 'kcat_err', 'km_err', 'kcat_over_km_err')
+# The enzyme's curated reaction that holds the record's substrate and the products on its other side (catlog.py export,
+# tools/products.py): Rhea's (rhea_id, rhea_found_by: uniprot, ec, or sabio where the paper's SABIO-RK entry names the
+# reaction and its line is the same one), else BRENDA's substrates and products of its EC number (brenda_ec,
+# brenda_found_by: an entry that cites the record's paper, or any entry of the EC number), else the substrate's own
+# structure, else SABIO-RK's entry for the record's paper (sabio_entry, sabio_found_by), products_source naming which; a
+# record with none carries products_reason only. The record and the Full data (export_site.py); reaction,
+# products_source, rhea_id and reaction_completed (what CatLog filled in where the source leaves it out, tools/
+# stoichiometry.py) also the Table download (REACTION_TABLE), which the Browse index carries for its CSV export.
+# products_how, the lookup's trace, is never published (LEAK).
+REACTION_FIELDS = ('reaction', 'reaction_display', 'products_source', 'rhea_id', 'rhea_found_by', 'brenda_ec', 'brenda_found_by',
+                   'sabio_entry', 'sabio_found_by', 'reaction_license', 'products', 'stoichiometry', 'reaction_balance',
+                   'reaction_completed', 'reaction_as_written', 'products_reason')
+# A reaction SABIO-RK gives keeps SABIO-RK's terms, not CC BY 4.0 (the owner, 2026-12-20: in, with SABIO-RK named and its
+# own terms applying), whatever its record's source_license says of the values: reaction_license names them, worded as
+# source_license names SABIO-RK's (realkcat/ui/static_export.py), and the record panel's and record page's licence lines
+# add them (catlog-static.js detailLicense, worker.js; pages.py's `rl` fact).
+SABIO_TERMS = 'SABIO-RK terms (free for academic use; see sabiork.h-its.org)'
+REACTION_TABLE = ('reaction', 'products_source', 'rhea_id', 'reaction_completed')
+# What the record's paper says the enzyme makes (catlog.py export, tools/paper_products.py), on a record read from the
+# paper, with a reaction or without one: the record and the Full data; the names (PAPER_PRODUCT_TABLE) also the Table
+# download, which the Browse index carries for its Product search and its CSV.
+PAPER_PRODUCT_FIELDS = ('paper_product', 'paper_product_full_name', 'paper_product_quote', 'paper_product_location',
+                        'paper_product_from', 'paper_product_model', 'paper_product_check')
+PAPER_PRODUCT_TABLE = ('paper_product', 'paper_product_full_name')
+def reaction_display(reaction):
+    """A record's reaction as the site writes it (reaction_display; the record panel and the record page show it): each
+    name as its database writes it, a charge raised (Rhea's 'NAD(+)', BRENDA's and SABIO-RK's bare 'NAD+', 'Fe3+',
+    'SO42-') and a formula's digits lowered ('H2O' -> 'H₂O'). tools/reaction_text.py, which the record pages' stage and,
+    in JavaScript, Browse use too."""
+    return reaction_text.display(reaction)
+
+
+def reaction_fields(w):
+    """REACTION_FIELDS of one catlog_wide record, as v2_row publishes them: the reaction, its display, its source (rhea,
+    brenda, structure or sabio) with the Rhea ID and route, BRENDA's EC number and route or SABIO-RK's entry and route
+    (and SABIO-RK's terms, reaction_license), the products, and the stoichiometry, balance and what CatLog filled in
+    (tools/stoichiometry.py) when it has products, else products_reason alone."""
+    if w.get('products'):
+        src = w.get('products_source') or ('rhea' if w.get('rhea_id') else '')
+        return {'reaction': w.get('reaction') or '', 'reaction_display': reaction_display(w.get('reaction')),
+                'products_source': src, 'rhea_id': w.get('rhea_id') or '', 'rhea_found_by': w.get('rhea_found_by') or '',
+                'brenda_ec': w.get('brenda_ec') or '', 'brenda_found_by': w.get('brenda_found_by') or '',
+                'sabio_entry': w.get('sabio_entry') or '', 'sabio_found_by': w.get('sabio_found_by') or '',
+                'reaction_license': SABIO_TERMS if src == 'sabio' else '',
+                'products': [{k: x[k] for k in ('name', 'count', 'chebi', 'smiles') if k in x} for x in w['products']],
+                **{k: w[k] for k in ('stoichiometry', 'reaction_balance', 'reaction_completed', 'reaction_as_written') if w.get(k)}}
+    return {'products_reason': w['products_reason']} if w.get('products_reason') else {}
+
+
+CELL_MARK = re.compile(r' ?\[(?:IMAGE(?:: [^\]]*)?|(?:row)?span)\]')  # tools/jats_to_text.py, tools/elsevier_to_text.py
+
+
+def paper_product_fields(w):
+    """PAPER_PRODUCT_FIELDS of one catlog_wide record, as v2_row publishes them, those it has: the names, each quoted
+    sentence and where it stands as a page prints them (_marks), a sentence cleaned as every quoted line is (_line) and
+    without the marks our text files put in a table's cells (CELL_MARK)."""
+    if not w.get('paper_product'):
+        return {}
+    name = lambda k: _marks(_name_facts(str(w.get(k) or '').translate(PDF_GLYPHS)))
+    out = {'paper_product': name('paper_product'), 'paper_product_full_name': name('paper_product_full_name'),
+           'paper_product_quote': ' // '.join(filter(None, (_kinetic(_marks(_line(CELL_MARK.sub('', q).strip(' |'))))
+                                                            for q in w['paper_product_quote'].split(' // ')))),
+           'paper_product_location': _marks(LOCAL_PATH.sub('', w.get('paper_product_location') or '')),
+           **{k: w.get(k) or '' for k in ('paper_product_from', 'paper_product_model', 'paper_product_check')}}
+    return {k: v for k, v in out.items() if v}
+
+
+# The earlier version's records (the base snapshot: papers CatLog has not read again) get their products by the same
+# rules as a re-read record's (tools/products.py), from what they carry: the substrate name as the site shows it, the
+# SMILES, the EC number, the UniProt accession and the first PMID (they name no cosubstrate). Worked out under this
+# Python, which has RDKit, before the merge (base_products), joined in _merge (realkcat's .venv) by base_identity, and
+# carried to the record, the Full data and the Table row by export_site.py as a re-read record's are.
+BASE_PRODUCTS = BUILD / 'base_products.json'
+
+
+def base_identity(row):
+    """What a base row's products follow from, as one string, the same under both Pythons: its first PMID, EC number,
+    UniProt accession, substrate name and SMILES as the base file holds them."""
+    pm = row.get('pubmed_id') or next(iter(row.get('supporting_pmids') or []), '')
+    return '\t'.join(str(x if x is not None else '') for x in (pm, row.get('ec_number'), row.get('uniprot_id'),
+                                                               row.get('substrate_name'), row.get('smiles')))
+
+
+def base_substrate_name(name):
+    """A base row's substrate name as _merge shows it: a trailing '(at pH ..)' cut, a substrate list cleaned."""
+    if not isinstance(name, str):
+        return ''
+    at = AT_CONDITIONS.search(name) if '(at pH' in name else None
+    name = name[:at.start()] if at else name
+    return _clean_substrate(name) if ';' in name else name
+
+
+# A record of the earlier version without a SMILES (no structure in the old catalogue: about a third of them) still
+# names its substrate. Its reaction is found from that name (22 Dec 2026): a structure CatLog's own lookup gives the name
+# (structures.find_smiles, name_only: local files and OPSIN, never PubChem or any other request), used only to find the
+# reaction and never published as the record's, each compound of a substrate list in turn, and the printed name alone
+# where no structure is found (products.named_find). The lookups are kept in enrich/base_structures.json like the
+# substrates' own (enrich/structures.json): delete the file, or raise BASE_LOOKUP_RULES, to ask them all again. A file older
+# than a table the lookups read (BASE_LOOKUP_TABLES: a ChEBI, Rhea or SABIO-RK rebuild) is asked again too.
+BASE_LOOKUPS = ROOT / 'enrich' / 'base_structures.json'
+BASE_LOOKUP_RULES = 2  # the rules the cached lookups were made by: a file of another number is asked again (2: a name that
+# ends in a minus is no hit filed without one, structures.spelling; 23 Dec 2026)
+BASE_LOOKUP_TABLES = ('chebi_compact.tsv.gz', 'rhea-chebi-smiles.tsv', 'sabio_compounds.tsv.gz')  # in sources/ref
+# a trailing assay condition of a base substrate name ('L-erythrulose (at 25 degrees Celsius)', 'apigenin (in the presence
+# of S-adenosyl-L-methionine)', 'ATP (for adenylate kinase activity)'): not part of the compound's name
+TRAIL = re.compile(r'\s+\((?:at|in (?:the )?(?:presence|absence)|under|with|when|for|using|isoform|tested|in complex)\b'
+                   r'[^()]*(?:\([^()]*\)[^()]*)*\)$', re.I)
+# ... but where it names the partner as such ('with ATP as phosphate donor', 'in the presence of sulfide as cosubstrate', 'using
+# glutathione as electron donor'), that is the cosubstrate
+WITH_CO = re.compile(r'\b(?:with|using|in (?:the )?presence of) ((?:(?!\bwith\b).)+?) as (?:an? |the )?(?:\w+ )?'
+                     r'(?:co-?substrate|second substrate|acceptor|donor)\b', re.I)
+# A condition that names the partner with no such word ('with UTP at pH 7.8'), where the enzyme's reaction holds another one: (PMID,
+# the name): the partner, as the databases call it. A list, read one by one (the review of 23 Dec 2026), not a rule: most conditions
+# worded so name an activator, a coupling cofactor, a metal, a buffer, a detergent or a protein ('pyruvate (in the presence of
+# fructose 1,6-bisphosphate (FBP))'), and of the ones that name an organic compound the reaction found lacks, about half do.
+# Also a partner named as such in a shorthand no database writes: 18287005's 'LPC C16:0' is the 1-palmitoyl lysophosphatidylcholine
+# of its paper's entries, which its acyl-CoA records would else lose with the record whose partner is another lipid.
+_LPC = '1-palmitoyl-2-lysophosphatidylcholine'
+NAMED_PARTNER = {
+    ('18287005', 'oleoyl-CoA (in the presence of LPC C16:0 as cosubstrate)'): _LPC,
+    ('18287005', 'arachidonoyl-CoA (in the presence of LPC C16:0 as cosubstrate)'): _LPC,
+    ('11078735', 'deoxyguanosine (with UTP at pH 7.8 and at 37 degrees Celsius)'): 'UTP',
+    ('6251049', 'deoxyadenosine (with GTP at pH 8.5 and at 37 degrees Celsius)'): 'GTP',
+    ('12670965', 'isoleucine (with 10 mM ketomethiobutyrate)'): '4-methylsulfanyl-2-oxobutanoate',
+    ('11319079', 'AdoMet (with dimethylglycine at pH 7.4 and at 37 degrees Celsius)'): 'N,N-dimethylglycine',
+    ('22241472', '(5R)-5-hydroxy-L-lysine (in the presence of 2 mM ATP)'): 'ATP',
+    ('19014349', 'serine (in the presence of 2 mM PC)'): 'phosphatidylcholine',
+    ('16989822', 'homogentisate (in the presence of 200 uM farnesyl diphosphate)'): 'farnesyl diphosphate',
+}
+# a whole accession: a GenBank protein number holds the letters and digits of one ('AKQ74236', 'AAP12345')
+ONE_ACC = re.compile(r'(?<![A-Za-z0-9])(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?![A-Za-z0-9])')
+LISTED_ASIDE = re.compile(r'^(?:H\+|H\(\+\))$')  # written or left out by every source: neither a substrate nor a cosubstrate
+LISTED_WATER = re.compile(r'^(?:H2O|H\(2\)O|water)$', re.I)  # never the substrate of a list, but on its side where listed
+
+
+def base_accession(acc):
+    """A base row's UniProt field as the routes read it: the one accession of a field that names one protein ('(P52489)*4',
+    SABIO-RK's homotetramer, is P52489), else the field as it is (a complex of several proteins, an accession with its
+    isoform, a GenBank number)."""
+    acc = str(acc or '')
+    found = set(ONE_ACC.findall(acc))
+    return next(iter(found)) if len(found) == 1 and not re.fullmatch(ONE_ACC.pattern + r'(?:-\d+)?', acc) else acc
+
+
+def base_condition(name):
+    """(a base substrate name without its trailing assay condition, the cosubstrate that condition names or ''):
+    'nicotinamide riboside (with ATP as cosubstrate)' -> ('nicotinamide riboside', 'ATP')."""
+    m = TRAIL.search(name)
+    if not m:
+        return name, ''
+    co = WITH_CO.search(m.group(0))
+    return name[:m.start()].strip(), re.sub(r'^\d[\d.]*\s*[mµu]?M\s+(?:of\s+)?', '', co.group(1)).strip() if co else ''
+
+
+def base_lookup(name, ec, acc, cache, t):
+    """CatLog's own lookup of a base record's substrate name, the name standing alone (structures.find_smiles, name_only):
+    {'smiles', 'id', 'route', 'how'}, kept in cache under 'EC number|UniProt|name'. The EC number as it is now
+    (products.now_ecs), so the participants of the enzyme's Rhea reactions are asked."""
+    import products, structures
+    k = f'{ec}|{acc}|{name}'
+    if k not in cache:
+        ecs = products.now_ecs(re.findall(r'\d+\.\d+\.\d+\.\d+', ec), t)
+        hit = structures.find_smiles([name], ec='; '.join(ecs), uniprot=acc.split('-')[0], name_only=True)
+        cache[k] = {x: hit.get(x, '') for x in ('smiles', 'id', 'route', 'how')}
+    return cache[k]
+
+
+def base_record(row, t, b, s, cache):
+    """(w, got) for one base row: the record as tools/products.py reads it (w) and its reaction or why it has none (got).
+    A row with a SMILES is found by it, as before; a line its paper's SABIO-RK entry gave it so stands only where it holds the
+    compound the row names (products.named_otherwise). One without:
+    - a macromolecule or class name keeps its own route (products.carrier_find), and what that gives;
+    - a single name: its trailing assay condition is cut ('with X as cosubstrate' is the cosubstrate, NAMED_PARTNER's too),
+      a structure is looked up for it (base_lookup) and the reaction found with that structure by every rule a record's own
+      structure has; where no structure is found, by the printed name alone (products.named_find);
+    - a substrate list ('D-Glucose; ATP', SABIO-RK's): each compound in turn is the substrate and the others its
+      cosubstrate, water too where the list names it, so all sit on one side of one reaction; the turns that answer
+      must give the same products, and that side holds no other drawn compound (products.unnamed), else none. So too for
+      one compound listed with water.
+    A cofactor names no partner: found by its spelling or by the compound the lookup gave ('MgATP2-', 'dioxygen', CO2,
+    diphosphate: products.cofactor_of), it keeps a reaction only from its own paper's entries (products.cofactor_find).
+    A list of two compounds or more names the partners itself. What a single name says in brackets after itself is read
+    with the row's assay conditions: an exchange assay named there is a partial activity (products.partial_activity)."""
+    import products, structures
+    k = base_identity(row)
+    name, smi = base_substrate_name(row.get('substrate_name')), str(row.get('smiles') or '')
+    generic = lambda n: bool(structures.MACRO.search(n) or structures.GENERIC.search(n))  # noqa: E731
+    # what a single name says after itself is the record's own text: 'arginine (ATP-PPi exchange at 37 degrees Celsius)'
+    # measured a partial activity (products.partial_activity reads the conditions), with a SMILES or without
+    said = name[name.index(' ('):].strip(' ()') if ' (' in name and ';' not in name else ''
+    w = {'pubmed_id': k.split('\t')[0], 'substrate_name': name, 'substrate_full_name': '', 'smiles': smi,
+         'smiles_how': '' if smi else ('macromolecule or generic name' if generic(name) else 'the earlier version gives no structure'),
+         'substrate_chebi': '', 'substrate_inchikey': products.inchikey(structures.finish(smi)[0]) if smi else '', 'cosubstrate': '',
+         'uniprot_id': base_accession(row.get('uniprot_id')), 'ec_number': str(row.get('ec_number') or ''),
+         'conditions': '; '.join(x for x in (str(row.get('assay_conditions_summary') or ''), said) if x), 'evidence': {},
+         'database_smiles': bool(smi)}  # the earlier version's own SMILES: products.find asks no EnzymeMap structure of it
+
+    def asked(sub, co):
+        """The record with one compound as its substrate (and the others of its list as cosubstrate), with the structure
+        looked up for it where there is one, and what products.find gives it."""
+        hit = base_lookup(sub, w['ec_number'], w['uniprot_id'], cache, t) if cache is not None and not generic(sub) else {}
+        found = hit.get('smiles') or ''
+        x = {**w, 'substrate_name': sub, 'cosubstrate': co, 'smiles': found, 'looked_up': bool(found),
+             'substrate_chebi': hit['id'] if found and str(hit.get('id') or '').startswith('CHEBI:') else '',
+             'substrate_inchikey': products.inchikey(found) if found else '',
+             'smiles_how': ('looked up for the name, not published: ' + hit['how']) if found else
+                           'macromolecule or generic name' if generic(sub) else
+                           'the earlier version gives no structure' + (f"; looked up: {hit['how']}" if hit else '')}
+        return x, products.find(x, t, None, b, s, more=True)
+
+    def aside(co):
+        """A cosubstrate text that names only Mg2+ or Mn2+, and water: no partner, where one of find()'s later looks
+        set the metal aside as the enzyme's activator (products.later_look). A reaction that holds the metal (a manganese
+        peroxidase's) is found in the first look, which reads the metal as a partner."""
+        names = [alts[0] for alts in products.cosubstrate_names(co)]
+        return bool(names) and all(products.ACTIVATOR.match(n) or LISTED_WATER.match(n) for n in names)
+
+    def settled(x, got, cofactor):
+        """What a single-named record keeps of its reaction. None where its own BRENDA comment, which the site prints
+        beside it, names another partner or activity than its paper's line (products.OTHER_ASSAY; an exchange assay is a
+        partial activity). A cofactor's (its name as COFACTOR reads it) only from its own paper's entries
+        (products.cofactor_find), and only where that line holds the cofactor it names (products.holds_named)."""
+        said = next((v for n in (name, x['substrate_name']) for v in [products.OTHER_ASSAY.get((x['pubmed_id'], n))] if v), '') \
+            if got['products'] else ''
+        if said:
+            return products.none('partial_reaction' if said.endswith('exchange') else 'cofactor_substrate',
+                                 f'the comment on {name} says "{said}"; {got["products_how"]}')
+        # its own paper's entry gave the line: BRENDA's, SABIO-RK's, or the Rhea reaction its SABIO-RK entry names
+        paper = 'paper' in (got['brenda_found_by'], got['sabio_found_by']) or got['rhea_found_by'] == products.RHEA_BY_SABIO
+        if not got['products'] or not cofactor or (paper and products.holds_named(got, cofactor, t)):
+            return got
+        named = x if cofactor == x['substrate_name'] else {**x, 'substrate_name': cofactor, 'substrate_full_name': x['substrate_name']}
+        own = products.cofactor_find(named, t, b, s, '' if paper else got['rhea_id'])
+        return own if own['products'] else {**own, 'products_how': f'{cofactor} is a cofactor: {got["products_how"]}; '
+                                                                   f'{own["products_how"]}'}
+
+    if smi:
+        got = settled(w, products.find(w, t, None, b, s), name if products.cofactor(name) else '')
+        if got['products'] and 'sabio' in (got['products_source'], got['rhea_found_by']) and products.named_otherwise(got, base_condition(name)[0], t):
+            got = products.none('substrate_not_in_reactions', f"the record's own structure is not {name}'s, as ChEBI draws it: {got['products_how']}")
+        return w, got
+    got = products.find(w, t, None, b, s) if generic(name) else products.none('', '')
+    if got['products']:
+        return w, settled(w, got, name if products.cofactor(name) else '')
+    parts = [x for x in (y.strip() for y in name.split(';')) if x and not LISTED_ASIDE.match(x)]
+    subs = [x for x in parts if not LISTED_WATER.match(x)]
+    if not subs:
+        return w, products.none('no_substrate_structure', 'no substrate name')
+
+    def whole(got):
+        """A list's reaction, or none where the substrates' side holds a drawn compound the list does not name: one that the
+        turn that gave the reaction matched neither as its substrate nor as one of the others (products.unnamed). Not asked
+        of a line that the record's own paper's entry gave (BRENDA's, SABIO-RK's, or the Rhea reaction its SABIO-RK entry
+        names): that is the paper's reaction, and what the list lacks there it left out (the O2 of 15153101's
+        monooxygenase lists)."""
+        own = 'paper' in (got['brenda_found_by'], got['sabio_found_by']) or got['rhea_found_by'] == products.RHEA_BY_SABIO
+        more = got.get('unnamed') if got['products'] and not own else []
+        return products.none('substrate_not_in_reactions', f"the list does not name {', '.join(more)}, which this reaction "
+                                                           f"needs: {got['products_how']}") if more else got
+    plain = lambda got: {k: v for k, v in got.items() if k != 'unnamed'}  # noqa: E731
+    if len(subs) == 1:  # one name, or one compound listed with water
+        sub, co = base_condition(subs[0])
+        co = NAMED_PARTNER.get((w['pubmed_id'], subs[0])) or co
+        w, got = asked(sub, co or ('H2O' if len(parts) > 1 else ''))
+        got = settled(w, got, '' if co and not (aside(co) and products.later_look(got)) else products.cofactor_of(sub, w['smiles'], t))
+        return w, plain(whole(got) if len(parts) > 1 else got)
+    turns = [asked(sub, '; '.join(x for x in parts if x != sub)) for sub in subs if not generic(sub)]
+    # a cofactor listed beside only Mg2+ or Mn2+ that a later look answered names no partner: held as a single name is
+    turns = [(x, settled(x, y, c) if c and aside(x['cosubstrate']) and products.later_look(y) else y)
+             for x, y in turns for c in [products.cofactor_of(x['substrate_name'], x['smiles'], t)]]
+    answers = sorted((x for x in turns if x[1]['products']),
+                     key=lambda x: ('rhea', 'brenda', 'structure', 'sabio').index(x[1]['products_source']))
+    # a turn answered only by one of find()'s last looks (products.last_look) counts where no turn answers without them
+    answers = [x for x in answers if not products.last_look(x[1])] or answers
+    trace = '; '.join(f"{x['substrate_name']}: {y['products_source'] or y['products_reason']}" for x, y in turns)
+    made = [[dict(q) for q in y['products']] for _, y in answers]
+    if answers and all(products.same_products(made[0], m, t) for m in made[1:]):
+        w, got = answers[0]
+        got = plain(whole(got))
+        return w, {**got, 'products_how': f"a list, each compound in turn ({trace}); {got['products_how']}"}
+    # why none: what the turns met, where they agree (a compound with no structure, or a class name, says nothing of the list)
+    met = {y['products_reason'] for _, y in turns} - {'no_substrate_structure', 'generic_substrate'}
+    return w, products.none('several_reactions' if answers else met.pop() if len(met) == 1 else got['products_reason'] or 'no_substrate_structure',
+                            f"a list, each compound in turn: {trace or 'no compound to ask'}"
+                            + ('; the turns give different products' if answers else ''))
+
+
+def base_products(path=None, out=None, t=None, b=None, s=None, lookups=None):
+    """{base_identity: the REACTION_FIELDS its record gets} for every base row: its products, or products_reason alone
+    (no structure and no name that finds a reaction, a macromolecule or class name, no reaction that fits). Streams the
+    base. t, b, s: products.tables(), products.brenda() and products.sabio() unless given (tools/test_products.py gives
+    small ones). lookups: the file the structures looked up for names are kept in (BASE_LOOKUPS), or False to look none up.
+    A cofactor names no partner: the database's EC number or UniProt entry alone, unless its paper's own BRENDA entry or
+    SABIO-RK entry gives the reaction. find() asks BRENDA only where Rhea gives none and SABIO-RK last, so where an earlier
+    route filled the record its paper's own entries are asked (products.cofactor_find; the reviews of 2026-12-20 and
+    2026-12-21; the owner, 21 Dec: "Yes, after a check"), and where the line find() took from them is of another compound
+    than the record names (the review of 22 Dec)."""
+    import products, stoichiometry, structures
+    from enrich import Cache
+    path, out = Path(path or BASE), Path(out or BASE_PRODUCTS)
+    t, b, s = t or products.tables(), b or products.brenda(), s or products.sabio()
+    rows, seen = [], set()
+    with open(path, 'rb') as src:
+        for line in src:
+            row = json.loads(line)
+            k = base_identity(row)
+            if k not in seen:
+                seen.add(k)
+                rows.append({f: row.get(f) for f in ('pubmed_id', 'supporting_pmids', 'ec_number', 'uniprot_id', 'substrate_name',
+                                                     'smiles', 'assay_conditions_summary')})
+    cache = None
+    if lookups is not False:
+        cache = Cache(lookups or BASE_LOOKUPS)
+        # made by other rules, or before a table the lookups read was rebuilt (ChEBI redraws entries from release to release)
+        read = [products.REF / x for x in BASE_LOOKUP_TABLES if (products.REF / x).exists()]
+        stale = cache.path.exists() and any(cache.path.stat().st_mtime < x.stat().st_mtime for x in read)
+        if cache.get('#rules') != BASE_LOOKUP_RULES or stale:
+            cache.clear()
+            cache['#rules'] = BASE_LOOKUP_RULES
+        todo = set()  # the names still to look up: OPSIN reads them all in one go, not one Java start for each
+        for row in rows:
+            if not row.get('smiles'):
+                name, ec, acc = base_substrate_name(row.get('substrate_name')), str(row.get('ec_number') or ''), base_accession(row.get('uniprot_id'))
+                todo.update(n for n in (base_condition(x.strip())[0] if ';' not in name else x.strip() for x in name.split(';'))
+                            if n and f'{ec}|{acc}|{n}' not in cache)
+        try:
+            structures.opsin_ready(sorted(todo))
+        except RuntimeError:
+            pass  # no OPSIN: each lookup says so itself
+    found, asked, failed = {}, len(cache) if cache is not None else 0, []
+    for row in rows:
+        try:
+            w, got = base_record(row, t, b, s, cache)
+        except RuntimeError as e:  # a lookup that could not run (OPSIN): the record waits for the next build
+            w, got = {}, products.none('no_substrate_structure', f'lookup failed: {e}')
+            failed.append(str(e))
+        found[base_identity(row)] = reaction_fields({**got, **stoichiometry.find({**w, **got}, t, b, s)})
+    if cache is not None and len(cache) != asked:
+        cache.save()
+    if failed:
+        print(f'  {len(failed)} base records whose substrate name could not be looked up this time ({failed[0][:120]}): '
+              'they have no reaction until the next build', file=sys.stderr)
+    tmp = out.with_name(out.name + '.part')
+    tmp.write_text(json.dumps(found, ensure_ascii=False))
+    tmp.replace(out)
+    return found
 
 
 def v2_row(w):
@@ -2286,10 +2964,15 @@ def v2_row(w):
     src = w.get('kcat_over_km_source') or ''
     row = {'measurement_key': w['measurement_id'], 'review_key': w['measurement_id'], 'pubmed_id': pmid, 'supporting_pmids': [pmid] if pmid else [],
            'doi': doi, 'supporting_dois': [doi] if doi else [], 'ec_number': w.get('ec_number') or '',
-           'enzyme_name': w.get('enzyme_name') or '', 'enzyme_name_source': 'source_record', 'organism': w.get('organism') or '',
-           'substrate_name': w.get('substrate_full_name') or w.get('substrate_name') or '', 'uniprot_id': acc,
+           'enzyme_name': _marks(_name_facts(w.get('enzyme_name'))), 'enzyme_name_source': 'source_record',
+           # a variant or organism lowers no bare count: HsKYNase_66, HF130_AEPn_1 are names (_marks, bare=False)
+           'organism': _marks(_name_facts(w.get('organism')), bare=False),
+           # a small-capital 'l-'/'d-' as the capital (205 accepted substrates; the sweep of 2026-12-05)
+           'substrate_name': re.sub(r'^(dl|d|l)-', lambda m: m[1].upper() + '-',
+                                    _marks(_name_facts(w.get('substrate_full_name') or w.get('substrate_name')))), 'uniprot_id': acc,
            'uniprot_candidate_ids': [] if acc else list(w.get('uniprot_candidates') or []), 'wild_type': wt,
-           'mutation_type': mutation_type(w.get('mutation_signature'), wt), 'mutation_signature': w.get('mutation_signature') or None,
+           'mutation_type': mutation_type(w.get('mutation_signature'), wt),
+           'mutation_signature': _marks(_name_facts(w.get('mutation_signature')), bare=False) or None,
            'sequence': seq, 'canonical_sequence': canon, 'sequence_resolved': bool(seq),
            'sequence_variant_status': ('canonical_wild_type_sequence' if wt else 'reconstructed_variant_sequence') if seq else
                                       'unspecified' if wt or not acc else 'canonical_sequence_pending_mutation_application',
@@ -2297,6 +2980,8 @@ def v2_row(w):
            'smiles': w.get('smiles') or '',
            # cross-reference IDs and printed errors (catlog.add_ids, printed_err; export_site.py puts them on the record): CatLog's own read of the paper only
            **{f: w.get(f) for f in V2_EXTRA if w.get(f) not in (None, '')},
+           **reaction_fields(w),  # the enzyme's Rhea reaction and its products (REACTION_FIELDS; export_site.py)
+           **paper_product_fields(w),  # what the paper says it makes (PAPER_PRODUCT_FIELDS; export_site.py)
            'kcat': value('kcat'), 'kcat_unit': 's^(-1)' if w.get('kcat') is not None else '',
            'km': value('km'), 'km_unit': 'mM' if w.get('km') is not None else '',
            'kcat_over_km': value('kcat_over_km'), 'kcat_over_km_unit': 's^(-1)*mM^(-1)' if w.get('kcat_over_km') is not None else '',
@@ -2312,7 +2997,7 @@ def v2_row(w):
            'database_kinds': database_kinds(w) or None,  # likewise: every kind of its values, for the site's filter
            'ph': w.get('ph'), 'temperature_k': w.get('temperature_k'),
            # a charge sign ending a part survives the exporter's strip of a trailing '-' ('HCO3-' -> 'HCO3⁻')
-           'assay_conditions_summary': re.sub(r'(?<=[A-Za-z0-9])-(?=; |$)', '⁻', _plain('; '.join(parts))),
+           'assay_conditions_summary': re.sub(r'(?<=[A-Za-z0-9])-(?=; |$)', '⁻', _kinetic(_marks(_plain('; '.join(parts))))),
            'proof_lines': proof, 'source_db': 'primary_paper_direct', 'source_databases_merged': ['primary_paper_direct'],
            # an error of a database that covers the paper, in fixed phrases (export_site.py publishes it on the record)
            'database_note': ' '.join(w.get('database_note') or []) or None,
@@ -2440,6 +3125,9 @@ def build():
             seen.add(r['measurement_key'])
             fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + '\n')
     (BUILD / 'v2_papers.json').write_text(json.dumps(sorted(papers)))
+    found = base_products()  # the earlier version's records: their products by the same rules (BASE_PRODUCTS)
+    print(f"  products for the base's records: {sum(1 for f in found.values() if f.get('products')):,} of {len(found):,} "
+          f"identities ({', '.join(f'{k} {n:,}' for k, n in Counter(f.get('products_reason') or 'products' for f in found.values()).most_common())})")
     print(f'merging: base {BASE} ({want["records"]:,} records) with {len(rows)} v2 measurements from {len(papers)} papers')
     env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
     r = subprocess.run([str(OLD / '.venv' / 'bin' / 'python'), __file__, '_merge'], env=env, text=True, capture_output=True)
@@ -2521,7 +3209,7 @@ def build():
 
 
 LOCAL_PATH = re.compile(r',?\s*/(?:private|Users|tmp)/\S+')  # a reader's scratch path in a location: never published
-LEAK = re.compile(rb'/Users/|/private/(?:tmp|var)/|"reasoning"|verify_note|uniprot_how|smiles_how|db_check|ratio_check|agentic_understanding|'
+LEAK = re.compile(rb'/Users/|/private/(?:tmp|var)/|"reasoning"|verify_note|uniprot_how|smiles_how|products_how|db_check|ratio_check|agentic_understanding|'
                   # database_check itself and its unpublished fields (only v2_row's database_* line fields are public)
                   rb'"(?:database_check|database_entry|database_value|cause_by|pairing|closure_fold|derivation|read_as|'
                   rb'rounded|same_values|other_values|other_labels|other_numbers|pair_numbers|no_metric|paper_sources|other_measurement|ratio_sources)"\s*:|'
@@ -2590,7 +3278,7 @@ V2_LICENSE = "CC BY 4.0 (CatLog compilation); quoted paper text remains the publ
 FIELDS = (
     "Record: record_key (the record ID), measurement_key (CatLog's own key for it: its code calls a record a measurement).",
     'Enzyme and organism: enzyme_display_name, enzyme_label_source and enzyme_name_source (where the name comes from), '
-    'ec_number, organism.',
+    'ec_number, ec_source* (records read from the paper: the paper, UniProt <accession>, or the databases), organism.',
     'Protein: primary_uniprot_id, uniprot_id*, uniprot_candidate_ids (possible UniProt entries when none was chosen), '
     "protein_accession and protein_accession_database (UniProt or NCBI Protein), source_protein_accession (the source's "
     'accession, when it differs), has_sequence, sequence_resolved, sequence* (the variant sequence when one was built, '
@@ -2599,8 +3287,64 @@ FIELDS = (
     'Variant: wild_type (true, false or empty = not known), mutation_type*, mutation_signature (for example H150A; '
     '"Unknown" on wild-type records and where no mutation is given).',
     'Substrate: substrate_name, smiles*; on records read from the paper also substrate_chebi* (the ChEBI ID when the '
-    'structure came from ChEBI)*, substrate_inchikey* (from the SMILES), substrate_pubchem_cid* and smiles_source* (where '
+    'structure came from ChEBI), substrate_inchikey* (from the SMILES), substrate_pubchem_cid* and smiles_source* (where '
     'the structure came from).',
+    'Reaction (every record): reaction, the one reaction of the enzyme in Rhea (found through its UniProt '
+    'entry, else its EC number) that holds the substrate, and the cosubstrate where the record names one, on one side, '
+    'written from that side ("pyruvate + NADH + H(+) → (S)-lactate + NAD(+)", Rhea\'s names); where Rhea has none, the '
+    'one reaction BRENDA (2026.1, CC BY 4.0) lists for its EC number with the substrate, first an entry that cites the '
+    'record\'s paper, written likewise in BRENDA\'s names, the products as BRENDA writes them; where neither has one, for '
+    'a hydrolase\'s test substrate that releases a coloured or fluorescent group (4-nitrophenyl, 2-nitrophenyl, '
+    '4-methylcoumarin-7-yl as in AMC or 4-methylumbelliferyl, naphthyl), that group and the rest of the substrate, cut '
+    'apart by water at the bond between them and drawn from the substrate\'s structure; last, the one reaction '
+    'SABIO-RK\'s entries for the record\'s own paper give for the substrate and the cosubstrate, as SABIO-RK writes the '
+    'measured direction, in SABIO-RK\'s names, under SABIO-RK\'s own terms, not CC BY 4.0: reaction_license* says so on '
+    'each such record, whatever its source_license says of the values. Where that SABIO-RK entry names the Rhea reaction '
+    'of its line (the same products in the same numbers, and no configuration that the line leaves open), Rhea\'s '
+    'reaction is shown instead, as open data. A record from a database listing whose substrate '
+    'is a cofactor such as NADH or ATP names no partner substrate, so it has only the reaction that the BRENDA or '
+    'SABIO-RK entries of its own paper give, also where Rhea lists one. A record with no structure is matched by its '
+    'substrate\'s name: a record from a database listing by the structure CatLog\'s lookup gives that name, which is used '
+    'for this only and not shown, each compound of a substrate list in turn with the others beside it; else by the name '
+    'as BRENDA or SABIO-RK writes it. Some of BRENDA\'s reactions are matched to a record with EnzymeMap\'s structures of '
+    'BRENDA\'s compound names (E. Heid, D. Probst, W. H. Green and G. K. H. Madsen, EnzymeMap: curation, validation and '
+    'data-driven prediction of enzymatic reactions, Chem. Sci. 2023, https://doi.org/10.1039/D3SC02048G; data: '
+    'https://doi.org/10.5281/zenodo.8254726, version 2, CC BY 4.0); no structure shown is EnzymeMap\'s. '
+    'products_source (rhea, brenda, structure or '
+    'sabio); reaction_display* (as the page shows it); rhea_id (RHEA:<ID>) and rhea_found_by* (uniprot, ec, or sabio: the '
+    'reaction that the SABIO-RK entry of the record\'s paper names), or '
+    'brenda_ec* (the EC number of the BRENDA entry) and brenda_found_by* (paper: the entry cites the record\'s paper; ec: '
+    'it comes from other papers on the EC number), or sabio_entry* (the SABIO-RK entry, '
+    'https://sabiork.h-its.org/ui/search?q=EntryID:<entry>) and sabio_found_by* (paper); products* (the other side: name, '
+    'chebi and smiles of each, with count when the reaction gives one; the SMILES neutralized as the substrate\'s; for a '
+    'BRENDA name, ChEBI\'s compound of that name, empty when ChEBI has none; for SABIO-RK\'s, the compound of the ChEBI '
+    'entry SABIO-RK gives it, else SABIO-RK\'s own drawing); stoichiometry* (every compound of the reaction, the '
+    'substrate\'s side first: its name, its ChEBI ID and its coefficient, negative for what is used and positive for what is '
+    'made, 1 where the source writes none); reaction_balance* (whether those numbers balance the atoms and '
+    'the charge: balanced, by Rhea\'s own check for its reaction of a protein, a polymer or a class; balanced except H+, '
+    'which the source leaves out or which depends on the charge a compound is drawn with; balanced except H2O; coefficient '
+    'missing or wrong, where one other set of numbers for the same compounds, H+ aside, balances; not balanced, '
+    'where that does not settle it: mostly a compound is missing, extra or another one; not known, where a compound has no '
+    'structure in Rhea or ChEBI, is a salt, a polymer or a class, or its number is n); reaction_completed (what CatLog filled '
+    'in where BRENDA or SABIO-RK leaves it out, coefficients, H2O or H+, and from what: "from RHEA:<ID>", Rhea\'s reaction of '
+    'the same compounds, stereochemistry aside, or "by balancing", the only numbers that balance the equation, H+ aside; '
+    'reaction, products and stoichiometry then give the completed equation, and reaction_as_written* the source\'s own. '
+    'Where neither settles it, the equation is left as its source writes it). '
+    'Empty when no one reaction fits; products_reason* then says why: '
+    'no_substrate_structure, generic_substrate, no_ec_or_uniprot, '
+    'no_rhea_reaction, substrate_not_in_reactions, substrate_on_both_sides, cosubstrate_not_in_reaction, several_reactions, '
+    'partial_reaction (the record measured a partial activity: an exchange assay, a partial or half-reaction, a '
+    "carboxykinase's pyruvate kinase-like activity), "
+    'cofactor_substrate (such a record of a cofactor, where no BRENDA or SABIO-RK entry of its own paper gives one '
+    'reaction that fits it), paper_disagrees (a check against the paper found that the reaction found for it is not the one '
+    'measured).',
+    'Product named in the paper (records read from the paper): paper_product (what the paper says the enzyme makes with '
+    'this substrate, in this or another of its assays, as it names it, several separated by "; "), paper_product_full_name '
+    '(the same names in the same order, each written out where the paper does so; empty where it writes none out), paper_product_quote* (the sentence that says it, several separated by '
+    '" // "), paper_product_location* (where each stands), paper_product_from* (substrate, or cosubstrate where the paper '
+    'names only what the cosubstrate becomes; empty when that was not recorded), paper_product_model* (the AI model that '
+    'read it), paper_product_check* (agrees when it is a product of reaction, differs when it is another compound, empty '
+    'when there is no reaction or this is not settled).',
     'Organism IDs (records read from the paper): taxon_id* (NCBI Taxonomy, from the organism name); organism_source* (paper, '
     'or "UniProt <accession>" when the paper names no organism and the record\'s UniProt entry gives it).',
     'Errors (records read from the paper): kcat_err*, km_err* and kcat_over_km_err*, the ± the paper prints, converted to the '
@@ -2611,12 +3355,12 @@ FIELDS = (
     'source_kcat_over_km_values* (the kcat/Km values the source databases list) and kcat_over_km_source_differs (one '
     'of them differs from kcat_over_km).',
     'Conditions: ph, ph_display, temperature_c, temperature_k, temperature_display; assay_conditions_summary* (other '
-    'conditions such as buffer and cosubstrate; on records not yet re-read also pH and temperature); condition_note* '
+    'conditions such as buffer and cosubstrate; on records not yet re-read also pH and temperature); condition_note '
     '(records read from the paper: what tells the record from another of the paper with the same enzyme, organism, substrate, '
     'variant, pH and temperature: the assay parts that differ, else a qualifier such as apparent Km, else the table).',
     'Cautions: condition_flags, the reasons a value may be wrong (empty when none applies): unit_not_recorded_kcat, '
-    'unit_not_recorded_km, kcat_over_km_quotient_mismatch (the kcat/Km shown differs from kcat / Km; on records read from '
-    'the paper by more than 1.5x widened by the printed uncertainties, and by more than the printed figures explain; '
+    'unit_not_recorded_km, kcat_over_km_quotient_mismatch (the kcat/Km shown differs from kcat / Km; on records of papers '
+    'read in full, by more than 1.5x widened by the printed uncertainties and by more than the printed figures explain; '
     'all three stay as printed), kcat_over_km_unit_mismatch, kcat_over_km_source_mismatch (every kcat/Km the source '
     'databases list is more than 2-fold from the one shown), km_magnitude_needs_check (Km above 10 M or below 1 nM), '
     'kcat_magnitude_needs_check (kcat above 10⁸ s⁻¹), efficiency_above_diffusion_limit, efficiency_implausible_as_printed '
@@ -2675,7 +3419,7 @@ FIELDS = (
     'values: same (each is the number a database lists for that paper, substrate and variant), corrected, differs, '
     'other_label, new (no compared database lists any of them: a new record), mixed (values of more than one '
     'kind) or not_compared; database_kinds, every kind among them (["same", "new"]: a new value next to a confirmed '
-    'one), to filter records with a new value or a correction; database_paper_sources, the compared databases that list '
+    'one), to filter records with a new value or a correction; database_paper_sources*, the compared databases that list '
     'any kcat, Km or kcat/Km from the paper ([] when none does); database_note*, a database difference that covers the '
     'whole paper. Databases often copy one another. UniProt: the kinetic parameters of reviewed (Swiss-Prot) entries '
     'that cite the paper.',
@@ -2981,9 +3725,11 @@ def _reread_sentence(q):
                                        (a.get('differ_rounding') or 0, 'differ by rounding'),
                                        (a.get('differ_not_comparable') or 0,
                                         "are left out by CatLog's reading rules (a reprint, a Hill fit)")) if v]
+    # differ_catlog_wrong is any CatLog error (a value wrong, mislabelled or missed; on 2026-12-08 its 3 were missed
+    # values, while the review line says 0 CatLog values were wrong): worded as the site's Stats word it
     wrong = a.get('differ_catlog_wrong') or 0
-    tail = ('none is a CatLog value found wrong' if not wrong else
-            f"{wrong:,} {'is a CatLog value' if wrong == 1 else 'are CatLog values'} found wrong")
+    tail = ('none is a CatLog error' if not wrong else
+            f"{wrong:,} {'is a CatLog error' if wrong == 1 else 'are CatLog errors'}")
     listed = (', '.join(parts[:-1]) + ' and ' + parts[-1]) if len(parts) > 1 else ''.join(parts)
     split = _differ_checked(a)
     if split is None:  # an agreement block without the counts: the older sentence
@@ -2999,7 +3745,7 @@ def _reread_sentence(q):
 def _reread_check(q):
     """The release note's re-read check (round 14), from quality.agreement as _reread_sentence words it: the share of
     approved values CatLog matches, then of the other values how many AI agents checked against the paper and how many
-    of those are CatLog values found wrong, and how many are not yet checked; [] without an agreement block (the older
+    of those are CatLog errors, and how many are not yet checked; [] without an agreement block (the older
     v2_found pair: the share alone)."""
     a = q.get('agreement') or {}
     same, tot = (a.get('agree') or 0, a['values_approved']) if a.get('values_approved') else (q.get('v2_found'), q.get('v2_approved_total'))
@@ -3014,8 +3760,8 @@ def _reread_check(q):
         return [head]
     pending, wrong = a.get('differ_not_adjudicated') or 0, a.get('differ_catlog_wrong') or 0
     checked = other - pending
-    found = (f'none is a CatLog value found wrong' if not wrong else
-             f"{wrong:,} {'is a CatLog value' if wrong == 1 else 'are CatLog values'} found wrong")
+    found = ('none is a CatLog error' if not wrong else  # as _reread_sentence words it
+             f"{wrong:,} {'is a CatLog error' if wrong == 1 else 'are CatLog errors'}")
     if not checked:
         tail = f"the other {other:,} {'is' if other == 1 else 'are'} not yet checked"
     else:
@@ -3228,6 +3974,7 @@ def _readme(manifest, receipt, quality=(), q=None):
     object those lines come from for the words of "Compared with databases"."""
     dist = manifest['summary']['distributions']
     lic = _licenses(dist['source_license'])
+    sabio_rx = _count(dist.get('reaction_license'), SABIO_TERMS)  # records whose reaction SABIO-RK gives (export_site.py)
     total, accepted = manifest['total_rows'], manifest['summary']['trust_snapshot']['accepted_rows']
     v2, date, data_id = receipt['v2_measurements'], manifest['generated_at'][:10], manifest['content_sha256'][:10]
     srcs = {e['key']: e for e in manifest.get('source_databases') or []}
@@ -3297,7 +4044,8 @@ def _readme(manifest, receipt, quality=(), q=None):
                'values they sit beside, empty when the variant has no measured value); pubmed_id, doi, enzyme, ec_number, organism, '
                'uniprot_id, variant, construct, substrate; parameter (kcat, Km or kcat/Km); reported (not detected, below '
                'or above); limit_value and limit_unit (the printed limit in s⁻¹, mM or mM⁻¹ s⁻¹, when one is printed); '
-               'as_printed; detection_limit_as_printed; location; printed_line; ph; temperature_c; conditions; note; '
+               'as_printed; detection_limit_as_printed; location; printed_line; ph; temperature_c; conditions (ending with the '
+               'cosubstrate, written as in Values); note; '
                'value_id and the trail as in Values. Load with pandas.read_csv(path).']
               if manifest.get(NOT_DETECTED_KEY) else []),
             *([f'Values ({manifest[VALUES_KEY]["path"]} on the server): gzip-compressed CSV, one value per line, from '
@@ -3333,7 +4081,9 @@ def _readme(manifest, receipt, quality=(), q=None):
                'ec_number, organism, uniprot_id, variant, construct, substrate (as read); parameter; reported (not '
                'detected, below or above, for a value printed that way); as_printed; value and unit (code\'s conversion, '
                'when it made one); location; printed_line (empty where the quoted line was not found in the paper text); '
-               'page_image; ph; temperature_c; conditions; and the trail as in Values. reason_code for a value refused '
+               'page_image; ph; temperature_c; conditions (ending with the cosubstrate, written as in Values); and the trail as '
+               'in Values. '
+               'reason_code for a value refused '
                'when added: second_check (the second AI check refused it), '
                'not_in_quoted_line, quote_not_in_paper, missing_field, unit_not_recognised, conflict (CatLog stores '
                'another value in its place), removed_before (read again after an audit removed it), '
@@ -3365,6 +4115,9 @@ def _readme(manifest, receipt, quality=(), q=None):
             "The other records keep their source database's license; source_license names each license of a merged record:",
             ('  ', f"CC BY 4.0: {lic['cc_by']:,} records from BRENDA, OED and UniProt."),
             ('  ', f"SABIO-RK terms (free for academic use): {lic['sabio']:,} records, alone or merged with a CC BY 4.0 one."),
+            ('  ', 'A reaction SABIO-RK gives (products_source sabio' + (f": {sabio_rx:,} records" if sabio_rx else '')
+                   + f'): its reaction, reaction_display, products, stoichiometry, reaction_as_written and sabio_entry are under SABIO-RK\'s terms, whatever the '
+                     f'record\'s source_license says of its values; reaction_license says so ("{SABIO_TERMS}").'),
             ('  ', f"CC BY-NC-ND 4.0 (non-commercial use only, no derivatives): {lic['nc_nd']:,} records whose source_license "
                    f"includes it, {skid:,} with SKiD as their source and {lic['nc_nd'] - skid:,} BRENDA, SABIO-RK or UniProt "
                    'records a SKiD listing was merged into. Filter on source_license, not on source_db.'),
@@ -3640,7 +4393,10 @@ def stage(note=None):
     fresh.rename(RELEASE_DIR)
     notes = BUILD / 'release-notes'  # the plain-words receipt of every staged release, kept (release/ is replaced)
     notes.mkdir(exist_ok=True)
-    shutil.copyfile(RELEASE_DIR / doc.relative_to(fresh), notes / doc.name)
+    staged_doc, kept = RELEASE_DIR / doc.relative_to(fresh), notes / doc.name
+    if kept.exists() and kept.read_bytes() != staged_doc.read_bytes():  # a later release of the same snapshot date
+        kept = notes / f"{doc.stem}-{receipt['stamp']}.md"  # keeps its own note (2026-12-09: the 8 Dec one was replaced)
+    shutil.copyfile(staged_doc, kept)
     receipt['staged'] = {'folder': str(RELEASE_DIR.relative_to(ROOT)), 'tree': tree, 'files': files, 'bytes': size,
                          'manifest': mp.name, 'site_base_commit': site_base_commit,
                          'v2_head': run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture=True).stdout.strip()}

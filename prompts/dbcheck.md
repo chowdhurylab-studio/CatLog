@@ -19,6 +19,11 @@ under /tmp). Do not open other database files, the catalog or its exports (`sour
   `6`, a superscript minus as `21` or `)1`). In PDF text a µ often renders as `m`: check the unit prefix on the image
   whenever a factor of 1,000 is at stake. Relative paths are inside the CatLog folder your task names (the one
   holding work/ and texts/).
+- `correction_notices` (only when the authors corrected the paper): the texts of their notices. Read them first: what a
+  notice corrects is what the paper prints, although the paper's own table still shows the old unit or number. A
+  database number that is the printed cell in the unit the notice replaces is `corrected`, cause `paper_unit_misprint`,
+  and the evidence names the notice (`Table 2 prints kcat 0.15 min^-1; the authors' correction gives s^-1; BRENDA
+  lists 0.0025 s^-1.`).
 - `values`: one per CatLog value. `raw_value` / `raw_unit` are what CatLog read as printed (`unit_for_conversion`,
   when present, is the unit CatLog read the cell in instead of the printed one); `value` is CatLog's number in catalog
   units (`unit`: kcat s^-1, Km mM, kcat/Km mM^-1 s^-1); `location` and `quote` say where; `measurement` gives the same

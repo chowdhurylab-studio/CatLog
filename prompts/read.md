@@ -42,7 +42,7 @@ marked `censored` (see "Censored values").
 
 ```json
 {"enzyme": "", "gene": "", "ec": "", "organism": "", "strain": "", "uniprot": "", "protein_ids": "",
- "variant": "", "substrate": "", "substrate_full_name": "", "cosubstrate": "",
+ "variant": "", "substrate": "", "substrate_full_name": "", "cosubstrate": "", "product": "", "product_quote": "",
  "metric": "kcat | Km | kcat/Km", "raw_value": "", "raw_unit": "",
  "pH": null, "temperature_C": null, "conditions": "", "metric_note": "", "construct": "",
  "location": "", "quote": "", "reasoning": "", "censored": "", "limit": ""}
@@ -86,6 +86,12 @@ marked `censored` (see "Censored values").
 - `substrate_full_name`: the full chemical name when the paper abbreviates it, from its abbreviation list,
   Methods or legend (`2Np-Gal` → `2-nitrophenyl beta-D-galactopyranoside`). Code looks up its SMILES.
   Keep stereochemistry and anomer. "" if the paper never spells it out and you are not certain.
+- `product`, `product_quote` (optional): what the paper says this enzyme makes from this substrate in the reaction it
+  measured, each name exactly as printed, joined by "; ", and the exact words that say it, one span copied from the
+  text file. A method that measures the formation of a named compound counts, unless a coupling enzyme makes it. A
+  mutant's row takes what the paper says that mutant makes. Both stay "" in a `not_detected` row and wherever the
+  paper does not say it for this reaction: never from general knowledge, the enzyme's name or another paper. Take
+  them from the parts you read for the values; do not search.
 - `reasoning`: one or two sentences on how you tied this value to its enzyme, variant, substrate and
   conditions (which table row/column, which Methods paragraph gave pH and temperature, any footnote).
 - `pH`, `temperature_C`: from the assay conditions that apply to this value (Methods, caption or footnote);

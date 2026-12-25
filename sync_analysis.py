@@ -28,7 +28,7 @@ Every change to a copied file is made here, by code, as sync_from_catlog.py make
      short neutral account of what was asked; a count named after a person's initials in the people's check draw becomes
      'given'; and a local-path test that spells a home folder is written with /[U]sers/, the same test (a substring test
      becomes the equivalent re.search).
-  2. E-mail addresses in Python string literals become the CATLOG_CONTACT_EMAIL setting (sync_from_catlog.contact).
+  2. E-mail addresses in Python string literals become the CATLOG_CONTACT setting (sync_from_catlog.contact).
   3. People's names become the neutral labels of NAMES.tsv (sync_from_catlog.read_names: private, never part of this
      repository; without it nothing is written).
 The result is checked before anything is written: no name from NAMES.tsv (in any case, inside paths and identifiers
@@ -436,7 +436,7 @@ def main():
                 labelled[label] = labelled.get(label, 0) + k
     own = {p: (dest / p).read_text(encoding='utf-8') for p in sorted(OWN) if (dest / p).is_file()}
     check({**content, **own}, list(roots.values()), names, errors)
-    print(f'{len(content)} files; rules: {len(RULES)} applied; {mails} e-mail literals now use CATLOG_CONTACT_EMAIL; '
+    print(f'{len(content)} files; rules: {len(RULES)} applied; {mails} e-mail literals now use CATLOG_CONTACT; '
           'names: ' + (', '.join(f'{label} {k}' for label, k in sorted(labelled.items())) or 'none found'))
     print('checks: names, user name, e-mail, home paths, keys, sizes, compile, bash -n (own files too: '
           + ', '.join(sorted(own)) + ')')

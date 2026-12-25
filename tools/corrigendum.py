@@ -14,7 +14,8 @@ paper's kind, and all three call the notice the authors' correction of the artic
 --apply records that and drops nothing). On all three agents' word:
 - article SUPERSEDED: dropped ("superseded by the authors' correction") when the corrected cell is stored under the
   notice; otherwise it waits for a fresh read of the notice and the check stays open;
-- article UNIT: `unitfix` to the unit the notice states (code converts the printed cell again);
+- article UNIT: `unitfix` to the unit the notice states (code converts the printed cell, or a censored value's printed
+  limit, again);
 - article WITHDRAWN: dropped ("withdrawn by the authors' correction"); article RELABEL: listed for the chat, kept;
 - notice REPRINTED: dropped when the article's cell (value, converted value and unit) is stored: "reprinted" (CatLog's
   error) when the article's text, or its supplement for a supplementary table, was on disk when the notice value was
@@ -175,18 +176,26 @@ def plan(article, notice, folder, catalog, bounds, ev=None, cite=None):
                 drops.append((rid, f"superseded by the authors' correction: their correction notice PMID {notice} prints "
                                    f"this cell ({where}, printed {here.get('raw_value', '')}) as {vs[0].get('notice_cell')}, "
                                    f"stored under {notice} as row {twin[0]['row_id']}; three independent agents agreed ({cite})"))
-            elif d == 'UNIT' and here.get('censored'):  # unitfix converts values, not bounds: the chat decides
-                relabel.append((rid, f"{where}: the notice changes the unit of this censored value to "
-                                     f"{vs[0].get('notice_cell', '')}; unitfix does not apply to bounds"))
             elif d == 'UNIT':
-                conv = lambda u: catlog.normalize(here.get('metric', ''), here.get('raw_value', ''), str(u or '').strip())
+                kind = catlog.censored_kind(here)
+                if kind:  # its printed limit; 'not detected' with no limit printed has no unit to correct
+                    conv = lambda u: catlog.bound_of({**here, 'unit_for_conversion': str(u).strip()}, kind) \
+                        if str(u or '').strip() else (None, None, 'no unit')
+                else:
+                    conv = lambda u: catlog.normalize(here.get('metric', ''), here.get('raw_value', ''), str(u or '').strip())
                 got = [conv(x.get('notice_cell')) for x in vs]
+                if kind and all(g == (None, None, '') for g in got):
+                    continue
                 if any(g[2] for g in got) or len({(round(g[0], 9), g[1]) for g in got}) != 1:
                     open_.append((rid, "UNIT, but the agents' units do not convert alike: "
                                        + '; '.join(str(x.get('notice_cell')) for x in vs))); continue
                 u = str(vs[0].get('notice_cell', '')).strip()
                 if here.get('unit_for_conversion') and conv(here['unit_for_conversion'])[:2] == got[0][:2]:
                     continue  # fixed already
+                if kind and got[0][:2] == (here.get('bound'), here.get('unit')):  # the limit prints a unit of its own
+                    relabel.append((rid, f"{where}: the notice changes the unit of this censored value to {u}, but its "
+                                         f"printed limit ({here.get('limit') or here.get('raw_value')}) reads the same in it"))
+                    continue
                 fixes.append((rid, u, f"the authors' correction notice PMID {notice} gives the unit of this cell ({where}, "
                                       f"printed {here.get('raw_value', '')} {here.get('raw_unit', '')}) as {u}; three "
                                       f"independent agents agreed ({cite})"))
@@ -282,9 +291,12 @@ def main(argv):
     if relation == 'authors_correction':
         if drops:
             catlog.cmd_drop('--file', str(keep / 'drops.tsv'))
+        by_unit, done = {}, set()  # a corrected column in one rewrite of the catalog, not one per cell
         for rid, u, why in fixes:
-            if rid not in (catlog.cmd_unitfix(u, why, rid) or set()):
-                refused.append(rid)
+            by_unit.setdefault(u, {})[rid] = why
+        for u, whys in by_unit.items():
+            done |= catlog.cmd_unitfix(u, whys, *whys) or set()
+        refused = [rid for rid, _, _ in fixes if rid not in done]
         counts['unitfix'] = len(fixes) - len(refused)
     if refused:
         print(f"unitfix refused for {' '.join(refused)} (its output says why); check left open")

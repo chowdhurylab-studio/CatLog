@@ -27,7 +27,10 @@ class Root(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
-        self.saved = {k: getattr(catlog, k) for k in PATHS}
+        self.saved = {k: getattr(catlog, k) for k in PATHS + ('off_model',)}
+        # these tests check the stamps of files from agents on several models (a mid-run switch, a Sonnet verifier);
+        # since 2026-12-08 add refuses such files (catlog.AGENT_MODEL, tools/test_one_model.py), so the rule is off here
+        catlog.off_model = lambda paths: []
         catlog.ROOT = self.root
         for k, name in (('PAPERS', 'papers.tsv'), ('CATALOG', 'catalog.jsonl'), ('REJECTED', 'rejected.jsonl'),
                         ('BOUNDS', 'bounds.jsonl'), ('LABEL_DROPS', 'organism_label_drops.tsv'),

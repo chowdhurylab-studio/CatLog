@@ -7,6 +7,8 @@ rejected.jsonl
 rejected.jsonl.*
 bounds.jsonl
 bounds.jsonl.*
+paper_products.jsonl
+paper_products.jsonl.*
 log.tsv
 log.tsv.*
 library.tsv

@@ -14,14 +14,14 @@
   python3 tools/nopmid.py stats
 
 Re-runs keep finished rows (resumable); every lookup is paced (NCBI 3/s without a key, Crossref polite pool)."""
-import csv, hashlib, json, os, re, socket, sys, time, unicodedata, urllib.parse, urllib.request
+import csv, hashlib, json, re, socket, sys, time, unicodedata, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'sources' / 'nopmid_refs.tsv'
 socket.setdefaulttimeout(90)  # a sleeping laptop once left a lookup hanging for 20 h
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contact import UA, param as contact  # noqa: E402  (the client name; a contact address only from .env)
 COLS = ['key', 'paper_id', 'title', 'authors', 'journal', 'year', 'vol', 'pages', 'values', 'ecs', 'brenda_refs',
         'pmid', 'pmid_how', 'doi', 'doi_how', 'crossref_title']
 IDS = ROOT / 'sources' / 'nopmid_ids.txt'  # in config.json sources: `catlog.py more` queues them
@@ -146,6 +146,8 @@ def cmd_extract():
         for c in ('paper_id', 'pmid', 'pmid_how', 'doi', 'doi_how', 'crossref_title'):
             r[c] = (old.get(k) or {}).get(c, '')
         rows.append(r)
+    # an id once given stays: a correction notice known only by its DOI (2026-12-22), a reference BRENDA reworded
+    rows += [{**r, 'values': 0, 'ecs': '', 'brenda_refs': ''} for k, r in old.items() if r['paper_id'] and k not in refs]
     save(rows)
     print(f'{len(rows)} references without a PMID, {sum(r["values"] for r in rows)} values -> {OUT}')
 
@@ -156,7 +158,7 @@ def esummary(pmids):
     out = {}
     for i in range(0, len(pmids), 200):
         d = json.loads(get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json'
-                           '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else '') + '&id=' + ','.join(pmids[i:i + 200])))['result']
+                           '&tool=catlog' + contact() + '&id=' + ','.join(pmids[i:i + 200])))['result']
         for p in d.get('uids', []):
             out[p] = d[p]
         time.sleep(0.4)
@@ -183,7 +185,7 @@ def ecitmatch(batch):
         j = re.sub(r'\s+', ' ', r['journal'].replace('.', ' ')).strip()
         lines.append('|'.join([j, r['year'], r['vol'], first_page(r['pages']), au, r['key'], '']))
     url = ('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/ecitmatch.cgi?db=pubmed&retmode=xml'
-           '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else '') + '&bdata=' + urllib.parse.quote('\r'.join(lines)))
+           '&tool=catlog' + contact() + '&bdata=' + urllib.parse.quote('\r'.join(lines)))
     found = {}
     for line in get(url).decode(errors='replace').splitlines():
         f = line.split('|')
@@ -198,7 +200,7 @@ def title_search(r):
         return []
     term = ' AND '.join(f'{w}[ti]' for w in ws) + (f' AND {r["year"]}[dp]' if r['year'] else '')
     d = json.loads(get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=5'
-                       '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else '') + '&term=' + urllib.parse.quote(term)))
+                       '&tool=catlog' + contact() + '&term=' + urllib.parse.quote(term)))
     return d.get('esearchresult', {}).get('idlist', [])
 
 
@@ -255,8 +257,8 @@ def cmd_pmids():
 def crossref(r):
     q = f"{r['title']} {r['journal']} {r['year']}"
     flt = f"&filter=from-pub-date:{int(r['year']) - 1},until-pub-date:{int(r['year']) + 1}" if r['year'].isdigit() else ''
-    d = json.loads(get('https://api.crossref.org/works?rows=5' + (f'&mailto={CONTACT}' if CONTACT else '') + ''
-                       '&select=DOI,title,page,volume,issued,container-title&query.bibliographic='
+    d = json.loads(get('https://api.crossref.org/works?rows=5' + contact('mailto')
+                       + '&select=DOI,title,page,volume,issued,container-title&query.bibliographic='
                        + urllib.parse.quote(q) + flt))
     best = None
     for it in d.get('message', {}).get('items', []):

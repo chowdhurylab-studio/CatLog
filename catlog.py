@@ -23,8 +23,9 @@
   python catlog.py sample N          N random unaudited catalog rows as JSON (for /audit)
   python catlog.py audited ROW_ID keep|drop WHY   record an audit verdict (drop moves the row out)
   python catlog.py reread PMID WHY   send a paper back to be read again (work files kept in work/old/)
-  python catlog.py censored N        claim N papers of sources/censored_reread.txt for a censored-values-only pass
-                                     (catlog-batch with args.censored = true, then add)
+  python catlog.py censored N [refused]   claim N papers of sources/censored_reread.txt for a censored-values-only pass
+                                     (catlog-batch with args.censored = true, then add); refused: those whose pass the
+                                     model refused before today, to try them once more
   python catlog.py limitfix WHY ROW_ID...   clear the printed limit of censored values whose limit bounds another quantity
   python catlog.py pmfix WHY ROW_ID...      take a ± off values whose printed cell has none (code had filled in a neighbour's)
   python catlog.py cellfix CELL WHY ROW_ID... replace a printed cell its reader misread with the page image's (same row_id)
@@ -35,17 +36,21 @@
   python catlog.py more [N]          top up papers.tsv from the source lists
   python catlog.py enrich            UniProt accession + sequence, substrate SMILES (cached lookups)
   python catlog.py export            catlog_wide.jsonl/.csv: kcat, Km, kcat/Km side by side + all fields, and each
-                                     value against the enzyme databases (database_check, tools/dbcompare.py)
+                                     value against the enzyme databases (database_check, tools/dbcompare.py), and the
+                                     products of the enzyme's Rhea reaction that holds the substrate (tools/products.py)
   python catlog.py dbdiff PMID...|--all|--pending [N]   values that differ from a database and wait for a check
                                      against the paper: work/dbcheck_<PMID>.task.json (tools/dbcheck.py, prompts/dbcheck.md);
                                      --pending N takes and claims N waiting papers for one batch
   python catlog.py dbcheck-record [FILE...]   record the agents' verdicts (work/dbcheck_<PMID>.json) in
                                      sources/database_corrections.tsv; values found wrong go first to the next audit
+  python catlog.py products-record FOLDER [--dry]   record a products-only pass (tools/products_pass.py) in
+                                     paper_products.jsonl; --dry only prints what it would write
   python catlog.py review ingest|stats|compare [PMID]|audit|site   human review (HUMAN_REVIEW.md)
   python catlog.py site status|update                               the CatLog website (WEBSITE.md; publish: cloudflare/publish.py)
 
-Files: papers.tsv (queue), catalog.jsonl (verified rows), bounds.jsonl (verified censored values), rejected.jsonl, log.tsv,
-texts/ (paper text), work/ (per-paper agent output), uniprot/ (sequence cache).
+Files: papers.tsv (queue), catalog.jsonl (verified rows), bounds.jsonl (verified censored values), paper_products.jsonl (what
+a paper says its enzyme makes), rejected.jsonl, log.tsv, texts/ (paper text), work/ (per-paper agent output), uniprot/
+(sequence cache).
 """
 import csv, fcntl, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -53,25 +58,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'tools'))
 from units import normalize, clean, MASS_UNIT  # noqa: E402
+import paper_products  # noqa: E402
 from fetch import (elsevier_xml, openalex_pdf, linkout_pdf, lane, ocr_pdf, pdf_pages, first_pages_text, thin,  # noqa: E402
                    esummary, glyph_warning, scan_warning, PERSON_LINK)
+from contact import UA, param as contact  # noqa: E402  (the client name; a contact address only from .env)
 
 PAPERS = ROOT / 'papers.tsv'
 CATALOG = ROOT / 'catalog.jsonl'
 REJECTED = ROOT / 'rejected.jsonl'
 BOUNDS = ROOT / 'bounds.jsonl'  # censored values: a kcat, Km or kcat/Km printed only as a bound or as not detected
+PRODUCTS = 'paper_products.jsonl'  # what a paper says its enzyme makes (append_products). A name, joined to ROOT where
+# it is used: code that points ROOT at another folder (the tests) never touches the live file
 LOG = ROOT / 'log.tsv'
 TEXTS = ROOT / 'texts'
 WORK = ROOT / 'work'
 CONFIG = json.loads((ROOT / 'config.json').read_text())
 COLS = ['pmid', 'doi', 'title', 'status', 'text_source', 'kept', 'rejected', 'note', 'updated']
-CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)
-UA = {'User-Agent': 'catlog-v2/1.0' + (f' (mailto:{CONTACT})' if CONTACT else '')}
 METRICS = {'kcat', 'Km', 'kcat/Km'}
 NEEDED = ['enzyme', 'variant', 'substrate', 'metric', 'raw_value', 'raw_unit', 'location', 'quote']
 # a censored row's kind (prompts/read.md "Censored values"): below a printed limit, above one, or reported not detected
 CENSORED = {'<': '<', '\u2264': '<', '<=': '<', '>': '>', '\u2265': '>', '>=': '>', 'not_detected': 'not_detected',
             'not detected': 'not_detected', 'nd': 'not_detected', 'n.d.': 'not_detected'}
+PRODUCT_FIELDS = ('product', 'product_quote')  # a reader's row may carry them, a value row never does (append_products)
+PRODUCT_OF = ('enzyme', 'organism', 'variant', 'substrate', 'cosubstrate')  # what a line of PRODUCTS says made it, from what
 # organism is NOT required: a paper that never states the enzyme's source species (only the expression host) would
 # otherwise lose every value (PMID 25324420, 168 values, 2026-10-09). It stays empty in the export, to filter on.
 
@@ -249,7 +258,8 @@ def to_text(path):
     name = path.name.lower()
     if name.endswith('.pdf'):
         text = subprocess.run(['pdftotext', '-layout', str(path), '-'], capture_output=True, text=True, errors="replace", timeout=120).stdout
-        if len(text.strip()) < 2000 or thin(text, max(1, text.count('\f'))):  # scan: no text layer, or only a watermark
+        if thin(text, max(1, text.count('\f'))) or len(text.strip()) < 2000 and not short_notice(text):  # scan: no text layer, or
+            # only a watermark; a one-page notice's own text layer is kept (2026-12-22: OCR read NP00322E11's 4.79 ± 0.28 as 4-79 + 0.28)
             ocr = ocr_pdf(path)
             return scan_warning(ocr) + ocr  # OCR reads a ± as a digit too
         return glyph_warning(path, text) + text  # a first line when the text layer mangles µ, ±, minus or °
@@ -417,12 +427,27 @@ def known_bad(pmid, p, ignore=('title',)):
 
 def single_page(pmid):
     """True when PubMed prints one page for the paper (Biochem J '127:15P', Biochem Soc Trans '24:128S': one-page
-    meeting abstracts), so a one-page PDF is the whole item, not a preview (2026-10-13: 4342549, 8674614)."""
+    meeting abstracts), so a one-page PDF is the whole item, not a preview (2026-10-13: 4342549, 8674614). A correction
+    notice with no PMID has its page in the registry (BRENDA's references often give only a first page: not those)."""
+    if is_standin(pmid):
+        r = standins().get(pmid) or {}
+        return r.get('pmid_how', '').startswith('correction notice') and bool(re.fullmatch(r'[A-Za-z]?\d+[A-Za-z]?', r.get('pages', '').strip()))
     try:
         pg = (esummary_many([pmid]).get(pmid) or {}).get('pages', '')
     except Exception:
         return False
     return bool(pg.strip()) and '-' not in pg
+
+
+NOTICE = re.compile(r'(?i)\bcorrect(?:s|ed|ions?)?\b|\bincorrect|\bcorrigend|\berrat(?:um|a)\b|\bshould (?:have )?(?:read|be(?:en)?)\b')
+
+
+def short_notice(text):
+    """True when a text under 2,000 characters is a whole correction notice, not a paper we lack: five that print a
+    corrected kinetic table or value stood as no_text (2026-12-22), two of them JBC notices under the article's own
+    title (26232400: a Km of 36 is 171 µM). The wording must stand outside the title and the abstract: an old scan's
+    XML has nothing else, so it still waits for its PDF."""
+    return bool(NOTICE.search(re.sub(r'^(?:TITLE|DOI|ABSTRACT)\b.*', '', text, flags=re.M)))
 
 
 def remember_bad(pmid, p, why):
@@ -510,7 +535,7 @@ def get(pmid):
             note = f"lane=jstage; free={PERSON_LINK.pop(str(pmid))}"
         elif off_campus_now():
             note += '; retry'  # free routes can fail off campus: `fetch` tries it once more from campus
-    elif len(text) < 2000:
+    elif len(text) < 2000 and not short_notice(text):
         status = 'no_text'
     elif meta.get('title') and not title_ok(meta['title'], text) and \
             not names_pmid(src, pmid, meta.get('doi', '') if is_standin(pmid) else ''):
@@ -625,8 +650,13 @@ def priority(pmids, focus=None):
       verify order would have taken about 25,600 papers to replace the on-disk ones, this about 10,200); after those,
       the growth order, so it needs no switching back.
     A paper no database cites, found by literature search, counts the values it is expected to print instead (the
-    user, 2026-10-13: mixed in by expected yield). The Km-only list (later()) comes after every other paper, on disk
-    or not, in every order (the user, 2026-11-09);
+    user, 2026-10-13: mixed in by expected yield). On disk, though, every paper a database cites (a value count in
+    coverage.tsv, or BRENDA entries in brenda_pmids.tsv: its ranges are no values in db_values.tsv) comes first, in
+    every order but "gain" (the user, 2026-12-12: "read the cited ones first": uncited table-tier papers, most of them
+    from 2024, had taken about 9 in 10 places of a batch, and on 2026-12-10 the model refused 63 of 97 such papers
+    against 77 of 203 cited ones). Papers not on disk keep their order, so fetch and the needs_browser worklist are
+    unchanged; lists of papers that already have a copy (supplements, re-downloads) put cited papers first too.
+    The Km-only list (later()) comes after every other paper, on disk or not, in every order (the user, 2026-11-09);
     "gain" (the user, 2026-11-09/10: "read them here", highest gain first, "what if both km kcat"; only the chat
     reading the two Europe PMC lists asks for it, in process like any named order; "km" is the same order): papers of
     either list with a counted gain first, most expected values first (gains()); the rest after, in the verify order."""
@@ -665,16 +695,18 @@ def priority(pmids, focus=None):
     if focus in ('growth', 'reread'):
         old = old_rows()
         def key(p):
-            values = cov.get(p, (counts.get(p, 0), 0))[0] or found.get(p, 0)
+            cited = cov.get(p, (counts.get(p, 0), 0))[0]
+            values = cited or found.get(p, 0)
             accepted_old = cov.get(p, (0, 0))[1] if focus == 'reread' else 0
             old_any = old.get(p, 0) if focus == 'reread' else 0
-            return (p in late, p not in have, p not in blind, p not in calib, p not in flagged, -accepted_old, -old_any,
-                    -(values / 2.4 - old.get(p, 0)))
+            return (p in late, p not in have, p not in blind, p not in calib, p not in flagged,
+                    p in have and not (cited or counts.get(p, 0)), -accepted_old, -old_any, -(values / 2.4 - old.get(p, 0)))
         return sorted(pmids, key=key)
     def key(p):
-        values, certified_before = cov.get(p, (counts.get(p, 0), 0))
-        values = values or found.get(p, 0)
-        return (p in late, p not in have, p not in blind, p not in calib, p not in flagged, -values, certified_before > 0)
+        cited, certified_before = cov.get(p, (counts.get(p, 0), 0))
+        values = cited or found.get(p, 0)
+        return (p in late, p not in have, p not in blind, p not in calib, p not in flagged,
+                p in have and not (cited or counts.get(p, 0)), -values, certified_before > 0)
     return sorted(pmids, key=key)
 
 
@@ -714,7 +746,7 @@ def release_stale_claims(hours=3):
                 if q.rows.get(p, {}).get('status') != 'reading':
                     continue
             cmd_reread(p, 'add could not finish an old claim (files out of date)', limit=True)
-        else:
+        elif not refuse_open([p]):  # the model refused it: set aside (set_refused), else back to the queue
             cmd_reread(p, f'claim older than {hours} h with no agent output (the chat that claimed it ended)', limit=True)
 
 
@@ -923,7 +955,7 @@ def file_paper(f, pmid, how, title, status=''):
         log(pmid, 'file_rejected', f.name, why)
         print(pmid, 'rejected:', why, '->', dest)
         return False
-    if status in ('done', 'reading', 'no_kinetics'):
+    if status in ('done', 'reading', 'no_kinetics', 'refused'):
         log(pmid, 'filed', f.name, how, f'kept status {status}')
         print(pmid, f'filed ({how}); paper stays {status}')
         return True
@@ -1269,6 +1301,19 @@ LIMITS = {'kcat': 1e8, 'Km': 1e4, 'kcat/Km': 1e7}  # s^-1, mM, mM^-1 s^-1 (diffu
 # kcat: catalase (~4x10^7 s^-1) and carbonic anhydrases (SazCA, CA IX 1-3x10^7 s^-1) are measured above 10^7 (2026-10-12)
 
 
+OCR_DIGITS = str.maketrans('oOilI', '00111')  # letters OCR prints for 0 and 1 inside a number (check)
+
+
+@lru_cache(maxsize=64)
+def ocr_text(text_sq):
+    """The paper's text is the OCR body of a scanned article (the Elsevier XML's rawtext, elsevier_to_text)."""
+    return '## ocr text (scanned article' in text_sq
+
+
+def ocr_number(m):
+    return m.group(0).translate(OCR_DIGITS) if re.search(r'\d', m.group(0)) else m.group(0)
+
+
 def check(row, text_sq):
     """Deterministic checks. Returns (normalized fields, list of failure reasons)."""
     # a unit_for_conversion (the column header's unit, or a verifier's fix) is the unit the cell is converted with, so it
@@ -1293,15 +1338,42 @@ def check(row, text_sq):
     # 1973) lost all 20 of its confirmed values to value_not_in_quote.
     if not re.search(r'\d\.\d', forms[0]) and re.search(r'\d-\d', forms[0]):
         forms.append(re.sub(r'(?<=\d)-(?=\d)', '.', forms[0]))
+    # A maths font without a character map prints '.' as ':' and ',' as ';', beside '¼' for '=', 'þ' for '+' and a
+    # control character for '±': 'Km ¼ 0:034 mM' (20834176) and '1;400 \x04 13' (23649245) lost 5 confirmed values.
+    if re.search('[¼þ\x01-\x08]', forms[0]) and re.search(r'\d[:;]\d', forms[0]):
+        forms.append(re.sub(r'(?<=\d);(?=\d{3}(?!\d))', '', re.sub(r'(?<=\d):(?=\d)', '.', forms[0])))
+    # Biochem. J. PDFs of 1997-98 print '.' as '±' and '±' as '³': '2±5³0±2' is 2.5 ± 0.2 (9531508).
+    if '³' in forms[0] and re.search(r'\d±\d', forms[0]):
+        forms.append(forms[0].replace('±', '.').replace('³', '±'))
+    # A table's footnote mark glued to the number (JBC XML, texts made before 2026-12-22): '0.392-a' is 0.39 with note
+    # 2-a; 15 confirmed values of 5 papers were lost to it.
+    if re.search(r'\d,?\d-[a-z](?![a-z])', forms[0]):
+        forms.append(re.sub(r'(?<=\d),?\d-[a-z](?![a-z])', ' ', forms[0]))
+    # OCR reads a 0 beside the decimal point as the letter o: 'o.12' is 0.12, 'o.o7' 0.07, '8.o' 8.0 (4199986, 5816010).
+    if (f := re.sub(r'(?<![A-Za-z])[oO](?=\.[\doO])|(?<=[\doO]\.)[oO](?![A-Za-z])', '0', forms[0])) != forms[0]:
+        forms.append(f)
+    # In a scanned article's OCR text any digit of a number can come out as a letter, a 0 as o or O and a 1 as i, l or I:
+    # '18oo' is 1800, '4ioo' 4100 and 'i34o' 1340 (NP4CE0624E, whose 14 confirmed Km were turned away), 'I0.4' 10.4,
+    # '(7.I)' 7.1. Only a run of digits, these letters and decimal points that holds a real digit and touches no letter,
+    # digit, '_', '^' or '{' is read so ('H_2O', 'β5i', 'Ile10', 'I10A' stay), and only there: in other texts such runs
+    # are formulas, residues, labels and isotopes far more often than numbers (a review's count, 2026-12-23).
+    if ocr_text(text_sq) and (f := re.sub(r'(?<![\w.^{])[\doOilI][\doOilI.]*(?<!\.)(?!\w)', ocr_number, forms[0])) != forms[0]:
+        forms.append(f)
     if cens == 'not_detected':  # the printed marker or words ('ND', 'no detectable activity'), as a whole word; a
         mark = squash(raw)      # footnote letter may stick to it ('NDa', 10206992); a '0' must be a whole number
         if re.fullmatch(r'[\d.]+', mark or 'x'):
             found = mark in numbers(row.get('quote', ''))
         else:  # a footnote mark may also come first ('^aNA', 42688155): read it as a space; the marker may also BE
             # a footnote mark ('^b', footnote b: not detected; 70 bounds of 7 papers, e.g. 16901567), so try both
+            # or a footnote number may stick to it ('ND2-b', 9407098), or a line break split its words ('no reac- tion')
             sq = squash(row.get('quote', ''))
-            pat = r'(?<![a-z0-9])' + re.escape(mark) + r'(?![0-9]|[a-z]{2})'
-            found = bool(mark) and any(re.search(pat, f) for f in (sq, re.sub(r'\^\{?[a-z*†‡§]\}?', ' ', sq)))
+            foot = r'(?:\d{1,2}(?:-[a-z])?(?![-a-z0-9]|\.\d))?' if mark[-1:].isalpha() else ''
+            pat = r'(?<![a-z0-9])' + re.escape(mark) + foot + r'(?![0-9]|[a-z]{2})'
+            found = bool(mark) and any(re.search(pat, f) for f in (
+                sq, re.sub(r'\^\{?[a-z*†‡§]\}?', ' ', sq), re.sub(r'(?<=[a-z])- (?=[a-z])', '', sq)))
+            if mark and not found and (i := text_sq.find(sq)) >= 0:  # the quote stops inside the printed words ('were
+                m = re.search(pat, text_sq[i:i + len(sq) + len(mark) + 8])  # inert' of 'were inert as substrate')
+                found = bool(m) and m.start() < len(sq)
         if not found:
             bad.append('marker_not_in_quote')
     elif cens and not nums:
@@ -1354,7 +1426,12 @@ def check(row, text_sq):
         degree_as_8 = lambda: k == 'temperature_C' and v == int(v) and re.search(
             rf'(?<![\d.]){int(v)}8 ?c\b|(?<![\d.])at {int(v)}8\b(?! ?(?:°|(?:nm|k|kda|mpa|kpsi|h|min|s|ms|ns|mm|µm|um|m|rpm|g|%)(?![a-z0-9])))',
             text_sq)
-        if (k == 'pH' and not 0 < v <= 14) or (v not in printed and not degree_as_8() and
+        # numbers() reads digits without their sign, so a temperature below zero is looked for with the minus right
+        # before it (squash makes '−' and the '⫺' of some PDF fonts '-'): 15184127's '⫺1 °C' and 3080421's '-19 "C'
+        # had been left empty (5 values; until 2026-12-24 no stored row kept a temperature below zero)
+        below_zero = lambda: k == 'temperature_C' and v < 0 and re.search(
+            rf'(?<![\d.])-\s?{re.escape(f"{-v:g}")}(?:\.0+)?(?![\d.])', text_sq)
+        if (k == 'pH' and not 0 < v <= 14) or (v not in printed and not degree_as_8() and not below_zero() and
                 not (k == 'temperature_C' and (round(v + 273.15, 2) in printed or round(v + 273) in printed))):
             note = fixed.get('condition_note') or row.get('condition_note')
             fixed[k] = None  # a condition the paper does not print is unknown, not a reason to lose the value
@@ -1380,10 +1457,13 @@ def check(row, text_sq):
     return {'value': value, 'unit': unit, **fixed}, bad
 
 
-SIGN = r'(?:<=|>=|<|>|\u2264|\u2265|\u226a|\u226b|\u2aa1|\u2aa2|less than|lower than|below|under|smaller than|greater than|higher than|larger than|above|over|exceed\w*|more than|up to)'
+SIGN = r'(?:<=|>=|<|>|\u2264|\u2265|\u226a|\u226b|\u2aa1|\u2aa2|less than|lower than|below|under|smaller than|greater than|higher than|larger than|above|over|exceed\w*|more than|up to|at least|at most|upper limit|lower limit)'
 # '\u226a'/'\u2aa1' (much less than) and '\u226b'/'\u2aa2' (much greater than) are bounds too (18669639 prints '\u226b12')
-SIGN_OF = lambda raw: ('<' if re.match(r'\s*(?:<|\u2264|\u226a|\u2aa1|less|lower|below|under|smaller|up to)', raw, re.I) else
-                       '>' if re.match(r'\s*(?:>|\u2265|\u226b|\u2aa2|greater|higher|larger|above|over|exceed|more)', raw, re.I) else '')
+# A cell can name its constant before the sign ('K_m \u2a7e 0.4 mM': 16806948's Table 1, 4 bounds) or give the bound in
+# words ('At least ~ 2 mM', 23061549; 'Upper limit 0.002', 8276829): the sign after the name, or the words, decide.
+NAMED = r'\s*\(?\s*(?:k_?\{?cat\}?(?:\s*/\s*K_?\{?m\}?)?|K_?\{?m\}?)(?:[\s,]*\(?app\.?\)?)?\s*'
+SIGN_OF = lambda raw: ('<' if re.match(rf'(?:{NAMED})?\s*(?:<|\u2264|\u226a|\u2aa1|less|lower(?!\s*limit)|below|under|smaller|up to|at most|upper limit)', raw, re.I) else
+                       '>' if re.match(rf'(?:{NAMED})?\s*(?:>|\u2265|\u226b|\u2aa2|greater|higher|larger|above|over|exceed|more|at least|lower limit)', raw, re.I) else '')
 
 
 def censored_kind(row):
@@ -1406,7 +1486,7 @@ def bound_of(row, cens):
     if cens == 'not_detected':  # a limit copied with its footnote ('ND, < 0.001 s^-1'): from its comparator or number on
         m = re.search(r'(?:<=|>=|<|>|\u2264|\u2265|\u226a|\u226b|\u2aa1|\u2aa2)|\d', text)
         text = text[m.start():] if m else text
-    num = re.sub(r'^\s*' + SIGN + r'\s*', '', text, flags=re.I)
+    num = re.sub(rf'^(?:{NAMED})?\s*' + SIGN + r'\s*', '', text, flags=re.I)
     num = re.sub(r'^\s*10\s*\^\s*\(?\s*([-+\u2212]?\s*\d+)\s*\)?', r'1 x 10^\1', num)  # '<10^-4' is 1 x 10^-4, not 10
     unit = row.get('unit_for_conversion') or row.get('raw_unit') or ''
     if cens == 'not_detected':
@@ -1773,7 +1853,16 @@ def printed_err(raw, value, row=None):
     c = clean(raw or '')
     if value is None or not re.search(r'\u00b1|\+/-', c):
         return None
-    u, read = parse_number(re.sub(r'[()]', ' ', re.split(r'\u00b1|\+/-', c, maxsplit=1)[1]).strip()), parse_number(c)
+    # (the sweep of 2026-12-05: about 80 values of 14 papers) a bracket's power with no 'x' ('(9.0 ± 0.8)10^-2') is the
+    # bracket's, as with one; a ± printed as a bare power ('0.01 ± 10-3') is that power; 'a x 10^n ± b' with no power
+    # on b is (a ± b) x 10^n when b alone would be under 0.1% of the value (an SEM of 0.5 on 950,000)
+    c = re.sub(r'\)\s*(?=10\^)', ') x ', c)
+    after = re.split(r'\u00b1|\+/-', c, maxsplit=1)[1]
+    bare = re.fullmatch(r'\s*10\s*\^?\s*\{?\s*-\s*(\d+)\s*\}?\s*', after)
+    u, read = (10.0 ** -int(bare.group(1)) if bare else parse_number(re.sub(r'[()]', ' ', after).strip())), parse_number(c)
+    power = re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*x\s*10\^\s*\{?\s*(-?\d+)\s*\}?\s*(?:\u00b1|\+/-)\s*(\d+(?:\.\d+)?)\s*', c)
+    if power and read and u and abs(u / read) < 1e-3 and float(power.group(3)) <= float(power.group(1)):
+        u = float(power.group(3)) * 10.0 ** int(power.group(2))
     b = BRACKET_PM.search(c)
     if b and row and row.get('unit_for_conversion'):
         from units import unit_scale
@@ -1875,8 +1964,20 @@ def cmd_add(pmid):
                 print(f'{pmid}: {why}; left as reading', file=sys.stderr); log(pmid, 'stale', why)
                 return
         if miss_r.exists() and json.loads(miss_r.read_text()).get('rows') and not miss_v.exists():
-            print(f'{pmid}: {miss_r.name} has values nobody verified yet; left as reading', file=sys.stderr)
-            log(pmid, 'missed_unverified', miss_r.name)
+            if not refused([pmid], since=claim_times([pmid])):
+                print(f'{pmid}: {miss_r.name} has values nobody verified yet; left as reading', file=sys.stderr)
+                log(pmid, 'missed_unverified', miss_r.name)
+                return
+            # the model refused the check of the values the verifier found missing (one model, AGENT_MODEL): they go
+            # aside unchecked and the checked read is added
+            (WORK / 'old').mkdir(exist_ok=True)
+            shutil.move(str(miss_r), str(WORK / 'old' / f'{miss_r.stem}.{int(time.time())}.json'))
+            log(pmid, 'missed_refused', miss_r.name)
+            print(f'{pmid}: the check of {miss_r.name} was refused by {AGENT_MODEL}: those values set aside, the checked '
+                  'read added', file=sys.stderr)
+        off = off_model([p for p in (read_p, ver_p, miss_r, miss_v) if p.exists()])
+        if off:  # an agent ran on another model or switched partway (AGENT_MODEL): read or checked again, never added
+            redo_off_model(pmid, off)
             return
         read = json.loads(read_p.read_text())
         pairs = [(read, json.loads(ver_p.read_text()))]
@@ -1891,7 +1992,8 @@ def cmd_add(pmid):
         k, r = judge(pmid, rd, vd, text_sq, row_stamp(pmid, rd, vd, rp, vp, by))  # missed rows: read by the verifier
         kept += k; rejected += r
     corrects = [read.get('corrects'), pairs[0][1].get('corrects')]  # a correction notice's articles (read.md Rules)
-    finish(pmid, read, kept, rejected, empty_reason=str(pairs[0][1].get('reason_if_empty') or ''), corrects=corrects)
+    finish(pmid, read, kept, rejected, empty_reason=str(pairs[0][1].get('reason_if_empty') or ''), corrects=corrects,
+           text_sq=text_sq)
 
 
 def add_one(pmid):
@@ -1911,6 +2013,10 @@ def cmd_add_all(pmids):
     gone = [p for p in pmids if not (WORK / f'{p}.read.json').exists() or not (WORK / f'{p}.verify.json').exists()]
     for p in pmids:
         add_one(p)
+    # a paper the model refused (its agent's transcript ends in a refusal) is set aside, never claimed again for nothing
+    # and never read on another model (AGENT_MODEL); only the rest can be a usage limit
+    no = refuse_open(pmids)
+    gone = [p for p in gone if p not in no]
     if len(gone) < 3:
         return
     with Queue(write=False) as q:
@@ -1978,6 +2084,207 @@ def agent_model(path):
         return (w.model(rel, i), Path(rel).stem) if rel else ('', '')
     except Exception:  # never stops an add: the agent's own `model` stands
         return '', ''
+
+
+# The one model CatLog's agents read, check and audit with (the owner, 2026-12-08: "make sure this doesn't happen
+# again"). On 2026-12-07, 297 of 789 agents switched partway from claude-opus-5-5 to claude-opus-5: Opus 5.5's
+# safeguards flagged enzyme papers as biology risk (stop_reason refusal, category bio) and Claude Code's refusal fallback
+# moved the agent to Opus 5. .claude/settings.json now sets switchModelsOnFlag false, every workflow names this model
+# for its agents and retries nothing on another one (no Sonnet retry), and a work file an agent wrote on any other model,
+# or after a switch, is never used: add reads or checks the paper again, audit-record and dbcheck-record leave the
+# question open. Change it here, and MODEL in .claude/workflows/*.js, if CatLog ever moves to another model.
+AGENT_MODEL = 'claude-opus-5-5'
+
+
+def off_model(paths):
+    """[(path, model)] for the files among paths whose agent ran on a model other than AGENT_MODEL, or switched model
+    partway ('A>B'): from the agent's transcript (agent_model), else the `model` the agent wrote in the file. A file with
+    neither says nothing and passes."""
+    out = []
+    for p in paths:
+        m = agent_model(p)[0]
+        if not m:
+            try:
+                d = json.loads(p.read_text())
+                m = model_id(d.get('model')) if isinstance(d, dict) else ''
+            except (OSError, json.JSONDecodeError):
+                m = ''
+        if m and m != AGENT_MODEL:
+            out.append((p, m))
+    return out
+
+
+def redo_off_model(pmid, off):
+    """A paper some of whose agents ran on another model (off_model): when its reader did, every work file goes aside and
+    the paper is read again; when only a checker did, the checks go aside and the kept read is checked again. Back to
+    the queue either way, not counted as a failure (cmd_reread, limit)."""
+    files = [f'{p.name}={m}' for p, m in off]
+    log(pmid, 'model_off', *files)
+    reader = any(p.name == f'{pmid}.read.json' for p, _ in off)
+    if not reader:
+        (WORK / 'old').mkdir(exist_ok=True)
+        for f in (WORK / f'{pmid}.verify.json', WORK / f'{pmid}.missed.read.json', WORK / f'{pmid}.missed.verify.json'):
+            if f.exists():
+                shutil.move(str(f), str(WORK / 'old' / f'{f.stem}.{int(time.time())}.json'))
+    what = 'read' if reader else 'checked'
+    # a censored-values pass goes back to done and is claimed again (cmd_reread's censored branch, which fresh skips)
+    cmd_reread(pmid, f'agent off {AGENT_MODEL} ({", ".join(files)}): {what} again',
+               fresh=reader and not claimed(pmid).get('censored_only'), limit=True)
+    print(f'{pmid}: not added: {", ".join(files)} (CatLog reads and checks on {AGENT_MODEL} only); back in the queue to be '
+          f'{what} again', file=sys.stderr)
+
+
+REFUSAL_HOURS = 48  # agent transcripts searched for a refusal: those written in the last two days
+
+
+STOP_REPORT = re.compile(r'safety[\s-]+(?:classifier|filter|stop|check)|safeguard|refus|withheld', re.I)  # 16616524: 'Safety-filter stop'
+
+
+def refusal(path):
+    """The category ('bio', ...) when the model's safeguards stopped the agent of the transcript at path: it ends in
+    Claude Code's closing refusal error, or the agent was refused and ended by itself, its last message reporting the
+    stop (39283899 on 2026-12-10: refused 3 times, then a result with `problem` "a safety classifier stopped this
+    agent"; 2026-12-12, 17450356, 15280030, 9737978, 33467728: refused, the Read result then withheld, and a result
+    saying "a safety check withheld the paper text"; callers ask only about agents that left no file). '' for a
+    refusal without a category, None otherwise (no
+    refusal, or an end in another API error: the usage limit, an outage)."""
+    last, error, cat = None, False, None
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if ('"refusedMessageId"' in line or '"after_refusal"' in line) and cat is None:
+                    cat = ''  # Claude Code's note on a refused reply, or results it withheld after one: the refused
+                    continue  # reply itself can be missing from the transcript (33467728, 2026-12-12)
+                if '"assistant"' not in line or '"stop_reason"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                m = d.get('message') if isinstance(d, dict) else None
+                if d.get('type') != 'assistant' or not isinstance(m, dict):
+                    continue
+                last, error = m, bool(d.get('isApiErrorMessage'))
+                if m.get('stop_reason') == 'refusal':
+                    cat = str((m.get('stop_details') or {}).get('category') or '')
+    except OSError:
+        return None
+    if last is None or cat is None:
+        return None
+    if error:  # Claude Code's closing error: the refusal itself, or another stop after a refusal the agent got past
+        return cat if last.get('stop_reason') == 'refusal' else None
+    said = ' '.join(x.get('text') or json.dumps(x.get('input') or '', ensure_ascii=False)
+                    for x in last.get('content') or [] if isinstance(x, dict) and x.get('type') in ('text', 'tool_use'))
+    return cat if STOP_REPORT.search(said) else None
+
+
+# the task text both the workflows and batch.md's Agent-tool fallback give a reader, verifier or database check
+TASK_PAPER = re.compile(r'prompts/(read|verify|dbcheck)\.md for (?:PMID|paper \(no PMID[^)]*\)) (\d{1,9}|NP[0-9A-F]{8})\b')
+
+
+def task_prompt(path, lines=80):
+    """The first user message of an agent transcript (its task text); '' when the head of the file holds none."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            for _, line in zip(range(lines), fh):
+                if '"user"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                c = (d.get('message') or {}).get('content') if d.get('type') == 'user' else None
+                if isinstance(c, str):
+                    return c
+                if isinstance(c, list):
+                    return ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text')
+    except OSError:
+        pass
+    return ''
+
+
+def refused(pmids, roles=('read', 'verify'), since=None):
+    """{pmid: category} for the papers among pmids whose latest agent ended in a model refusal (refusal), from the
+    transcripts of chats opened in this folder written in the last REFUSAL_HOURS. An agent is the paper's by its
+    workflow label ('read:PMID', 'verify:PMID', 'verify.missed:PMID', 'dbcheck:PMID'), or, for one the
+    Agent tool started (batch.md's fallback, free-text description), by the prompt its task names (TASK_PAPER). since:
+    {pmid: time}, agents of that paper written before it are left out (an earlier claim's). The latest one decides, so
+    a later usage-limit stop or a finished agent is no refusal."""
+    want, since = set(pmids), since or {}
+    if not want:
+        return {}
+    import provenance_backfill as pb
+    label = re.compile(r'(?:' + '|'.join(map(re.escape, roles)) + r')(?:\.missed)?:(\S+)$')
+    cutoff, latest = time.time() - REFUSAL_HOURS * 3600, {}
+    for meta in pb.PROJECTS.glob(re.sub(r'[^A-Za-z0-9]', '-', str(ROOT)) + '*/*/subagents/**/agent-*.meta.json'):
+        log_p = meta.with_name(meta.name[:-len('.meta.json')] + '.jsonl')
+        try:
+            t = log_p.stat().st_mtime
+            if t < cutoff:
+                continue
+            desc = str(json.loads(meta.read_text()).get('description') or '')
+        except (OSError, ValueError):
+            continue
+        m = label.match(desc)
+        if m:
+            p = m.group(1)
+        elif 'workflows' not in meta.parts:  # an Agent-tool agent: its task text names the paper and the prompt
+            tm = TASK_PAPER.search(task_prompt(log_p))
+            p = tm.group(2) if tm and tm.group(1) in roles else None
+        else:
+            continue
+        if p in want and t >= since.get(p, 0) and t > latest.get(p, (0, None))[0]:
+            latest[p] = (t, log_p)
+    out = {}
+    for p, (_, log_p) in latest.items():
+        cat = refusal(log_p)
+        if cat is not None:
+            out[p] = cat or 'refusal'
+    return out
+
+
+def set_refused(pmid, cat, added_before):
+    """A paper the model refused (its safeguards stopped an agent, `cat` 'bio'): never read on another model (the owner,
+    2026-12-08). A new paper is set aside as `refused` (next claims only todo; `mark PMID todo "why"` puts it back); one
+    added before (a re-read, a supplement, a censored-values pass) goes back to done with its values as they are. A
+    finished read stays in work/ for the day it can be checked."""
+    note = f'{AGENT_MODEL} refused it ({cat}: its safeguards stopped an agent); not read on another model'
+    back = bool(claimed(pmid).get('censored_only') or added_before)
+    with Queue() as q:
+        if back:
+            q.set(pmid, status='done', note=f're-read stopped: {note}; its values stay as they were')
+        else:
+            q.set(pmid, status='refused', note=f'{note}. `catlog.py mark {pmid} todo "why"` puts it back')
+    log(pmid, 'refused', cat, *(['back_to_done'] if back else []))
+    print(f'{pmid}: refused by {AGENT_MODEL} ({cat}): ' + ('back to done, its values kept' if back else
+          'set aside as refused, not read on another model'), file=sys.stderr)
+
+
+def refuse_open(pmids):
+    """The papers among pmids still `reading` whose latest agent the model refused: set aside (set_refused). Returns them."""
+    with Queue(write=False) as q:
+        open_ = [p for p in pmids if q.rows.get(p, {}).get('status') == 'reading']
+    no = refused(open_, since=claim_times(open_))
+    if no:
+        left = {}  # the status each paper's latest add left ('done' for adds logged before add named one)
+        for f in events():
+            if f[2] == 'add' and f[1] in no:
+                left[f[1]] = next((x[7:] for x in f[3:] if x.startswith('status=')), 'done')
+        for p, cat in no.items():  # back to done only when it was done (a waiting paper's first real read stays open)
+            set_refused(p, cat, left.get(p) == 'done')
+    return set(no)
+
+
+def claim_times(pmids):
+    """{pmid: when its current claim began}: the claim record claim_prompts writes at every claim; only the agents of
+    that claim count for a refusal (refused, since)."""
+    out = {}
+    for p in pmids:
+        try:
+            out[p] = (WORK / f'{p}.prompts.json').stat().st_mtime
+        except OSError:
+            pass
+    return out
 
 
 def git(*a, text=True):
@@ -2197,11 +2504,13 @@ def judge(pmid, read, ver, text_sq, stamp=None):
         if ('metric' in v and v['metric'] != row.get('metric')) or \
            ('raw_value' in v and (numbers(v['raw_value'])[:1] != numbers(row.get('raw_value', ''))[:1])) or \
            (cens_row and 'raw_value' in v and squash(v['raw_value']) != squash(row.get('raw_value', ''))) or \
-           (cens_row and v.get('variant') and squash(v['variant']) != squash(row.get('variant', ''))):
+           (cens_row and v.get('variant') and squash(v['variant']) != squash(row.get('variant', '')) and
+            squash(v['variant']) != squash((v.get('fix') or {}).get('variant', ''))):  # or the variant its fix gives
             v = {'verdict': 'stale', 'reason': f"verdict {i} was for {v.get('metric')} {v.get('raw_value')}, not this row"}
         corrected = {}
         if v['verdict'] == 'fix':  # keep what the reader had: the trail of what the second reader changed
-            corrected = {k: {'reader': row.get(k, ''), 'verifier': x} for k, x in (v.get('fix') or {}).items() if row.get(k, '') != x}
+            corrected = {k: {'reader': row.get(k, ''), 'verifier': x} for k, x in (v.get('fix') or {}).items()
+                         if row.get(k, '') != x and k not in PRODUCT_FIELDS}
             row = {**row, **v.get('fix', {})}
         row = {'pmid': pmid, **meta, **row}
         norm, bad = check(row, text_sq)
@@ -2322,21 +2631,61 @@ def organism_relabelled(r, o, listed):
 from contextlib import contextmanager
 
 
+ROW_ID = re.compile(rb'"row_id": "(\w+)"')
+
+
+def pieces(path, size=1 << 24):
+    """The file at path in pieces of whole lines, about 16 MB each. `add` looks through the whole catalog for every
+    paper: read whole and decoded (572 MB on 2026-12-22) that took 2.5 GB of memory each time, on an 18 GB Mac."""
+    rest = b''
+    with open(path, 'rb') as fh:
+        while chunk := fh.read(size):
+            cut = chunk.rfind(b'\n') + 1
+            if cut:
+                yield rest + chunk[:cut]
+                rest = chunk[cut:]
+            else:
+                rest += chunk
+    if rest:
+        yield rest
+
+
+def row_ids(path):
+    """Every row_id in path, without parsing its rows."""
+    return [i.decode() for p in pieces(path) for i in ROW_ID.findall(p)] if path.exists() else []
+
+
+def paper_rows(path, pmid):
+    """The rows of path that belong to pmid, in file order."""
+    word = pmid.encode()
+    for p in pieces(path) if path.exists() else ():
+        for line in p.split(b'\n') if word in p else ():
+            if word in line:
+                r = json.loads(line)
+                if r.get('pmid') == pmid:  # another paper's row can hold the same digits
+                    yield r
+
+
 @contextmanager
 def catalog_lock():
     """One writer at a time for catalog.jsonl and rejected.jsonl. The lock is a side file: `drop` replaces
-    catalog.jsonl, so a lock on the catalog file itself would be lost by whoever opened the old copy."""
+    catalog.jsonl, so a lock on the catalog file itself would be lost by whoever opened the old copy. Yields every
+    row_id in the catalog."""
     with open(ROOT / 'catalog.jsonl.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for f in (CATALOG, REJECTED, BOUNDS):  # a write killed half-way leaves a cut-off last line: drop that fragment
+        for f in (CATALOG, REJECTED, BOUNDS, ROOT / PRODUCTS):  # a write killed half-way leaves a cut-off last line: drop it
             if f.exists() and f.stat().st_size:
-                data = f.read_bytes()
-                if not data.endswith(b'\n'):
-                    f.write_bytes(data[:data.rfind(b'\n') + 1])
+                with open(f, 'rb') as fh:
+                    fh.seek(-1, os.SEEK_END)
+                    whole = fh.read(1) == b'\n'
+                if not whole:  # cut in place: writing the file again would lose it to a kill or a full disk half-way
+                    os.truncate(f, sum(len(p) for p in pieces(f) if p.endswith(b'\n')))
                     log('-', 'repaired', f.name, 'cut-off last line removed')
-        if CATALOG.exists() and len(ids := re.findall(rb'"row_id": "(\w+)"', CATALOG.read_bytes())) != len(set(ids)):
+        ids = row_ids(CATALOG)
+        if len(ids) != len(set(ids)):
             unique_row_ids()
-        yield
+            ids = row_ids(CATALOG)
+        yield set(ids)
 
 
 def unique_id(r, taken):
@@ -2490,12 +2839,12 @@ def twin(r, cells, claimed=()):
     return min(hits, key=rank) if hits else None  # a twin that converts alike first, then the same enzyme
 
 
-def finish(pmid, read, kept, rejected, empty_reason='', corrects=()):
+def finish(pmid, read, kept, rejected, empty_reason='', corrects=(), text_sq=''):
     """Append the paper's rows (append_rows), then set its status. A correction notice that corrects kinetic values
     (`corrects`: the ids corrected_ids() finds in the read and verify files; read.md Rules) gets a `correction_notice`
     line per article, which status lists while that article has stored values not yet checked against it
     (corrections_pending)."""
-    new, dup, nb = append_rows(pmid, kept, rejected)
+    new, dup, nb = append_rows(pmid, kept, rejected, text_sq)
     status = 'wrong_paper' if str(read.get('note', '')).startswith('wrong_paper') else 'done'
     note = str(read.get('note') or '')[:200].replace('\t', ' ').replace('\n', ' ')
     only = claimed(pmid).get('censored_only')  # a pass for censored values only (`catlog.py censored`): the values stand
@@ -2623,13 +2972,30 @@ def corrections_pending(ev=None, cat=None, qrows=None):
     return out
 
 
-def append_rows(pmid, kept, rejected):
+def correction_notices(pmids, ev=None, qrows=None):
+    """{article: its correction notices' texts ('texts/<notice>.txt')} for those of the papers that have one (log
+    `correction_notice`, finish()). An audit's rows and a database check's task name them: the article itself still
+    prints the old unit beside the corrected value (16306039, 2026-12-22: Table 2 heads kcat min^-1, the authors' notice
+    s^-1), so an agent who reads the article alone would call the corrected value wrong."""
+    pmids, out = set(pmids), {}
+    for f in events() if ev is None else ev:
+        if f[2] == 'correction_notice' and len(f) > 3 and (TEXTS / f'{f[1]}.txt').exists():
+            article, text = article_id(f[3].strip(), qrows), f'texts/{f[1]}.txt'
+            if article in pmids and article != f[1] and text not in out.setdefault(article, []):
+                out[article].append(text)
+    return out
+
+
+def append_rows(pmid, kept, rejected, text_sq=''):
     """Append new rows. A row whose slot already holds the same value is a duplicate; a different value is a
     conflict (rejected, logged, never a second version); a slot an audit dropped stays dropped, reworded too, except
     a value listed as dropped for its organism label alone, which a re-read brings back under the corrected label
     (organism_relabelled; log.tsv `relabelled`). A re-read's rewording of an accepted value (same printed cell,
     overlapping quote) is a duplicate too. Censored values go to bounds.jsonl
-    (append_bounds) under the same lock. Returns (new rows, duplicates, new censored values)."""
+    (append_bounds) under the same lock, and what the paper says the enzyme makes to paper_products.jsonl
+    (append_products; text_sq: the paper's text). Returns (new rows, duplicates, new censored values)."""
+    # what the enzyme makes comes off every row first, so no value row, accepted or refused, is written with it
+    made = {id(r): [r.pop(k, '') or '' for k in PRODUCT_FIELDS] for r in kept + rejected}
     bounds = [r for r in kept if censored_kind(r)]
     kept = [r for r in kept if not censored_kind(r)]
     gone = [r for r in audit_dropped() if not censored_kind(r)]
@@ -2671,24 +3037,16 @@ def append_rows(pmid, kept, rejected):
                 (same_enzyme(o.get('enzyme'), r.get('enzyme')) or enzyme_core(o) == enzyme_core(r)):
             return o, 'free'
         return o, 'hard'
-    with catalog_lock(), open(CATALOG, 'a+') as cat:
-        cat.seek(0)
-        text = cat.read()
-        taken = set(re.findall(r'"row_id": "(\w+)"', text))  # every id, without parsing 60k+ rows
+    with catalog_lock() as taken, open(CATALOG, 'a+') as cat:
         current, cells = {}, {}
-        for line in text.splitlines():
-            if pmid not in line or not line.strip():
-                continue
-            r = json.loads(line)
-            if r.get('pmid') != pmid:  # slot keys start with the pmid: other papers' rows can never collide
-                continue
+        for r in paper_rows(CATALOG, pmid):  # slot keys start with the pmid: other papers' rows can never collide
             current[slot(r)] = r
             cells.setdefault(printed_cell(r), []).append(r)
             for misread, _, _ in cell_fixes(r):  # a reading cellfix corrected: a re-read that misreads it again conflicts
                 cells.setdefault((r.get('pmid'), r.get('metric'), squash(misread).replace(' ', '')), []).append(r)
         held = bound_rows(pmid)  # this paper's censored values, by slot
         taken |= {r['row_id'] for r in held.values()} | bound_ids()
-        new, dup = [], 0
+        new, dup = [], []
         claimed = {current[slot(r)]['row_id'] for r in kept if slot(r) in current}  # each accepted row pairs once
         for r in kept:
             k = slot(r)
@@ -2700,7 +3058,7 @@ def append_rows(pmid, kept, rejected):
                                                   f"corrected by cellfix from this reading); review which is right"]})
                     log(pmid, 'conflict', old['row_id'], r['row_id'])
                 elif old.get('unit') == r.get('unit') and old.get('value') and r.get('value') and close(old['value'], r['value']):
-                    dup += 1; log(pmid, 'reworded_duplicate', old['row_id'], r['row_id'])
+                    dup.append(named_as(r, old)); log(pmid, 'reworded_duplicate', old['row_id'], r['row_id'])
                 else:
                     rejected.append({**r, 'why': [f"same printed cell as accepted row {old['row_id']} but converted differently "
                                                   f"({old.get('value')} {old.get('unit')}); review which is right"]})
@@ -2724,7 +3082,7 @@ def append_rows(pmid, kept, rejected):
                 elif came:  # its value came back already: a copy, or the same cell converted otherwise
                     got = next(c for c in current.values() if c['row_id'] == returned[(came[0]['row_id'], came[0].get('dropped'))])
                     if got.get('unit') == r.get('unit') and got.get('value') and r.get('value') and close(got['value'], r['value']):
-                        dup += 1; log(pmid, 'reworded_duplicate', got['row_id'], r['row_id'])
+                        dup.append(named_as(r, got)); log(pmid, 'reworded_duplicate', got['row_id'], r['row_id'])
                     else:
                         rejected.append({**r, 'why': [f"same printed cell as accepted row {got['row_id']} but converted "
                                                       f"differently ({got.get('value')} {got.get('unit')}); review which is right"]})
@@ -2736,7 +3094,7 @@ def append_rows(pmid, kept, rejected):
             elif k in current:
                 old = current[k]
                 if old.get('unit') == r.get('unit') and old.get('value') and r.get('value') and close(old['value'], r['value']):
-                    dup += 1
+                    dup.append(r)
                 else:
                     rejected.append({**r, 'why': [f"conflicts with accepted row {old['row_id']} "
                                                   f"({old.get('raw_value')} {old.get('raw_unit')}); review which is right"]})
@@ -2764,24 +3122,60 @@ def append_rows(pmid, kept, rejected):
         for o, r in relabels:
             log(pmid, 'relabelled', o['row_id'], r['row_id'], f"organism {o.get('organism') or '-'} -> "
                 f"{r.get('organism') or '-'}, strain {o.get('strain') or '-'} -> {r.get('strain') or '-'}", o.get('dropped'))
-    return new, dup, nb
+        # no activity found, so nothing made: a reader that fills a whole substrate panel may still name a product there
+        append_products(pmid, [(r, *made[id(r)]) for r in new + dup + nb if r.get('censored') != 'not_detected'], text_sq)
+    return new, len(dup), nb
+
+
+def named_as(r, stored):
+    """A re-read's copy of a stored value takes the stored row's names, so its product line names a record there is."""
+    r.update({k: stored.get(k, '') for k in PRODUCT_OF})
+    return r
+
+
+def append_products(pmid, rows, text_sq, dry=False):
+    """What the paper says its enzyme makes from a substrate (a row's `product` and `product_quote`, prompts/read.md),
+    kept apart from the values in paper_products.jsonl: one line per enzyme, organism, variant, substrate, cosubstrate
+    and product of the paper (a mutant can make what the wild type does not), however many values share it and however
+    often the paper is added. `rows`: (accepted row, product, its quote), and from a products-only pass a 4th item, the
+    line's further fields. `value_location` is where the paper prints the
+    value, not the quote. A quote that is not in the paper's text, by the check a value's quote passes, stores nothing and
+    is logged. Called by append_rows and products_pass.record under the catalog lock. Returns (new lines, lines already
+    there); dry counts them, writing and logging nothing."""
+    rows = [x for x in rows if squash(x[1])]
+    if not rows:
+        return 0, 0
+    key = lambda x: tuple(squash(x.get(k)) for k in (*PRODUCT_OF, 'product'))
+    have = {key(x) for x in paper_rows(ROOT / PRODUCTS, pmid)}
+    printed = {q for q in {squash(x[2]) for x in rows} if q and quote_found(q, text_sq)}
+    new, lost, had = {}, {}, set()
+    for r, product, quote, *more in rows:
+        x = {'pmid': pmid, **{k: r.get(k, '') for k in PRODUCT_OF},
+             'product': product, 'quote': quote, 'value_location': r.get('location', ''),
+             **(more[0] if more else {}), **{k: r.get(k, '') for k in STAMP}, 'added': now()}
+        if key(x) in have:
+            had.add(key(x))
+        else:
+            (new if squash(quote) in printed else lost).setdefault(key(x), x)
+    if dry:
+        return len(new), len(had)
+    if new:
+        with open(ROOT / PRODUCTS, 'a') as f:
+            f.writelines(json.dumps(x, ensure_ascii=False) + '\n' for x in new.values())
+    for k, x in lost.items():
+        if k not in new:  # another value of the same reaction may have brought a quote that is there
+            log(pmid, 'product_quote_not_in_paper', x['enzyme'], x['substrate'], x['product'], str(x['quote'])[:200])
+    return len(new), len(had)
 
 
 def bound_ids():
     """Every row_id in bounds.jsonl (a row_id is unique across it and catalog.jsonl)."""
-    return {json.loads(l)['row_id'] for l in open(BOUNDS) if l.strip()} if BOUNDS.exists() else set()
+    return set(row_ids(BOUNDS))
 
 
 def bound_rows(pmid):
     """This paper's censored values in bounds.jsonl, by slot."""
-    out = {}
-    if BOUNDS.exists():
-        for line in open(BOUNDS):
-            if pmid in line and line.strip():
-                r = json.loads(line)
-                if r.get('pmid') == pmid:
-                    out[slot(r)] = r
-    return out
+    return {slot(r): r for r in paper_rows(BOUNDS, pmid)}
 
 
 def append_bounds(pmid, bounds, rejected, current, held, taken):
@@ -2792,7 +3186,7 @@ def append_bounds(pmid, bounds, rejected, current, held, taken):
     one a conflict; a slot the catalog holds a value for is a conflict; a slot an audit dropped stays dropped. Called by
     append_rows under the catalog lock. Returns (new rows, duplicates)."""
     if not bounds:
-        return [], 0
+        return [], []
     gone = [r for r in audit_dropped() if censored_kind(r) and r.get('pmid') == pmid]
     # a dropped censored value blocks the same kind again; another kind is a correction ('not detected' dropped as a
     # constant the paper could not determine, then the paper's own 'Km >> 15 mM' as a '>' bound)
@@ -2808,7 +3202,7 @@ def append_bounds(pmid, bounds, rejected, current, held, taken):
     named = lambda o, r: enzyme_core(o) == enzyme_core(r) and squash(o.get('organism', '')) == squash(r.get('organism', '')) and gene_of(o) == gene_of(r)
     reworded = lambda o, r: o['metric'] == r['metric'] and same(o, r) and assay(o) == assay(r) and same_variant(o, r) and named(o, r)
     earlier = list(held.values())  # rows of one read are never copies of each other
-    new, dup = [], 0
+    new, dup = [], []
     for r in bounds:
         k = slot(r)
         old = held.get(k) or next((o for o in earlier if reworded(o, r)), None)
@@ -2827,7 +3221,7 @@ def append_bounds(pmid, bounds, rejected, current, held, taken):
                                           f"{o.get('raw_value')} {o.get('raw_unit')}); review which is right"]})
             log(pmid, 'conflict', o['row_id'], r['row_id'])
         elif old and same(old, r):
-            dup += 1
+            dup.append(named_as(r, old))
         elif old:
             rejected.append({**r, 'why': [f"conflicts with censored row {old['row_id']} ({old.get('raw_value')}); review which is right"]})
             log(pmid, 'conflict', old['row_id'], r['row_id'])
@@ -2985,11 +3379,13 @@ def cmd_cellfix(cell, why, *ids):
     return {r['row_id'] for r, _ in done}
 
 
-def cmd_censored(n):
+def cmd_censored(n, retry=False):
     """Claim up to n papers of sources/censored_reread.txt (tools/censored_scan.py: papers read before the reader prompt
     recorded censored values) for a pass that reads only those (`catlog-batch` with args.censored = true, then `add`):
     papers that are done and had no such pass. Their work files go to work/old/ (never deleted) and the claim record says
-    censored_only, so `add` leaves the paper done and its counts as they were."""
+    censored_only, so `add` leaves the paper done and its counts as they were. retry (`censored N refused`; the user,
+    2026-12-22: "Retry them"): instead the papers whose pass the model refused before today, which are otherwise never
+    claimed again (its safeguards had stopped 53 of 86 readers on 2026-12-12 and 4 of 100 on 2026-12-22)."""
     lst = ROOT / 'sources' / 'censored_reread.txt'
     if not lst.exists():
         sys.exit('no sources/censored_reread.txt: run python3 tools/censored_scan.py first')
@@ -2997,11 +3393,15 @@ def cmd_censored(n):
     # re-read under the rule counts too (36394293, 31436969 on 2026-10-29); an unfinished pass is claimed again
     claims = {f[1]: f[0] for f in ev if f[2] == 'censored_claim'}
     passed = {f[1] for f in ev if f[2] == 'add' and f[0] >= claims.get(f[1], '') and any(x.startswith('bounds=') for x in f[3:])}
+    no = {f[1]: f[0] for f in ev if f[2] == 'refused' and f[1] in claims and f[0] >= claims[f[1]]}  # the model refused its pass
+    today = now()[:10]
     picked, held = [], locked()  # the method paper's test set: never read again here
     with Queue() as q:
         for pmid in lst.read_text().split():
             if len(picked) >= n:
                 break
+            if (no.get(pmid, today)[:10] >= today) if retry else pmid in no:  # retry: only those refused before today
+                continue
             if pmid in passed or pmid in held or q.rows.get(pmid, {}).get('status') != 'done' or not (TEXTS / f'{pmid}.txt').exists():
                 continue
             q.set(pmid, status='reading', note='censored values pass')
@@ -3198,7 +3598,7 @@ def esummary_many(pmids):
         chunk = need[i:i + 200]
         try:
             d = json.loads(http('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json'
-                                '&tool=catlog' + (f'&email={CONTACT}' if CONTACT else '') + '&id=' + ','.join(chunk)))['result']
+                                '&tool=catlog' + contact() + '&id=' + ','.join(chunk)))['result']
         except Exception:
             break  # offline: the page still lists what papers.tsv knows
         for p in chunk:
@@ -3763,7 +4163,9 @@ def cmd_sample(n):
     pick += random.sample(rest, min(n - len(pick), len(rest)))
     keep = ('row_id', 'pmid', 'doi', 'title', 'enzyme', 'organism', 'variant', 'substrate', 'cosubstrate', 'metric', 'raw_value',
             'raw_unit', 'value', 'unit', 'pH', 'temperature_C', 'conditions', 'location', 'quote')
-    rows = [{k: r.get(k) for k in keep} for r in pick]
+    notices = correction_notices({r['pmid'] for r in pick}, ev)
+    rows = [{**{k: r.get(k) for k in keep}, **({'correction_notices': notices[r['pmid']]} if r['pmid'] in notices else {})}
+            for r in pick]
     # The same rows on disk, so an audit can be started with row_ids alone (the auditors read the file):
     # catlog-audit takes args.groups instead of args.rows, and a launch no longer carries every row's text.
     (WORK / 'audit_rows_current.json').write_text(json.dumps(rows, ensure_ascii=False), encoding='utf-8')
@@ -3837,6 +4239,13 @@ def cmd_audit_record(*paths):
         verdicts = data.get('verdicts') if isinstance(data, dict) else None
         if not isinstance(verdicts, list):  # e.g. a saved `sample` list that matched work/audit_*.json
             print(f'{p.name}: not a verdict file (no "verdicts" list); left as it is'); continue
+        off = off_model([p])
+        if off:  # its auditor ran on another model or switched partway (AGENT_MODEL): its verdicts are not used
+            (WORK / 'old').mkdir(exist_ok=True)
+            shutil.move(str(p), str(WORK / 'old' / f'{p.stem}.off_model.{int(time.time())}.json'))
+            log('-', 'off_model_audit', p.name, off[0][1])  # not audit_*: audit_start and sample read those as verdicts
+            print(f'{p.name}: not recorded: its auditor ran on {off[0][1]} (CatLog audits on {AGENT_MODEL} only); its '
+                  'rows stay unaudited'); continue
         done, keep_file = 0, False
         for v in verdicts:
             if isinstance(v, dict) and v.get('verdict') in ('keep', 'drop') and v.get('row_id'):
@@ -3892,29 +4301,35 @@ def cmd_unitfix(ufc, why, *ids):
     unit): the fix an audit needs instead of a drop. raw_value and raw_unit stay as printed; unit_for_conversion is
     set, code converts again and check() must pass. A row still in the catalog is changed in place (same row_id); a
     row an audit dropped comes back, and so does a verified row code rejected only for the physical limit (2026-11-05:
-    a misprinted header puts a whole column 10^3-10^6 above it, 18621017). The evidence goes into verify_note; log.tsv
-    says 'unitfix', or 'recover' for a row brought back (status counts it)."""
+    a misprinted header puts a whole column 10^3-10^6 above it, 18621017). A censored value's printed limit is converted
+    again in bounds.jsonl (2026-12-22: 22244759's '<0.1' s^-1 in a table whose authors corrected s^-1 to min^-1). `why`
+    is one reason, or {row_id: reason} (a corrected column in one rewrite). The evidence goes into verify_note; log.tsv
+    says 'unitfix', 'unitfix_bound' for a limit, or 'recover' for a row brought back (status counts it)."""
     ids = set(ids)
+    reason = lambda rid: why[rid] if isinstance(why, dict) else why
     with catalog_lock():
         lines = [l for l in open(CATALOG) if l.strip()]
         rows = {json.loads(l)['row_id']: i for i, l in enumerate(lines) if any(f'"row_id": "{x}"' in l for x in ids)}
+        brows = [json.loads(l) for l in open(BOUNDS) if l.strip()] if BOUNDS.exists() else []
+        limits = {r['row_id']: i for i, r in enumerate(brows) if r['row_id'] in ids}
         back = {}
         for l in open(REJECTED):
             if any(f'"row_id": "{x}"' in l for x in ids):
                 r = json.loads(l)
-                if r['row_id'] not in rows and (any(str(w).startswith('audit:') for w in r.get('why', []))
-                                                or r.get('why') == ['beyond_physical_limit']):
+                if r['row_id'] not in rows and r['row_id'] not in limits and (
+                        any(str(w).startswith('audit:') for w in r.get('why', [])) or r.get('why') == ['beyond_physical_limit']):
                     back[r['row_id']] = r  # the latest audit drop (or limit reject) of that row
-        texts, fixed, recovered = {}, [], {}
+        texts, fixed, recovered, relimited = {}, [], {}, []
         for rid in sorted(ids):
-            r = json.loads(lines[rows[rid]]) if rid in rows else back.get(rid)
+            r = json.loads(lines[rows[rid]]) if rid in rows else brows[limits[rid]] if rid in limits else back.get(rid)
             if r is None:
                 print(f'{rid}: neither in the catalog nor dropped by an audit'); continue
-            if censored_kind(r):  # a censored value has no unit to correct, and never enters catalog.jsonl
-                print(f'{rid}: a censored value (bounds.jsonl), not a value: nothing to correct'); continue
-            if rid not in rows and (rid, r.get('dropped')) in label_drops(strict=True):  # its label is known to be wrong
+            cens = censored_kind(r)
+            if cens and rid not in limits:  # it never enters catalog.jsonl
+                print(f'{rid}: a censored value dropped from bounds.jsonl: read the paper again instead'); continue
+            if rid not in rows and not cens and (rid, r.get('dropped')) in label_drops(strict=True):  # its label is known to be wrong
                 print(f'{rid}: dropped for its organism label (sources/organism_label_drops.tsv): read the paper again instead'); continue
-            if rid not in rows:  # a later read may already hold the cell (21306440, 2026-11-05: its Km came back twice)
+            if rid not in rows and not cens:  # a later read may already hold the cell (21306440, 2026-11-05: its Km came back twice)
                 cells = {}
                 for l in lines:
                     if f'"pmid": "{r["pmid"]}"' in l:
@@ -3930,11 +4345,20 @@ def cmd_unitfix(ufc, why, *ids):
             norm, bad = check(r, texts[r['pmid']])
             if set(bad) <= {'quote_not_in_paper', 'value_not_in_quote', 'marker_not_in_quote'} and r.get('quote_check'):
                 bad = []
+            if cens and not bad and norm['bound'] is None:
+                bad = [norm.get('bound_note') or 'it prints no limit']
+            elif cens and not bad and (norm['bound'], norm['unit']) == (r.get('bound'), r.get('unit')):
+                bad = ['its limit stays the same']  # a not-detected row's limit prints its own unit ('< 0.001 s^-1')
             if bad:
                 print(f'{rid}: not changed, the check fails with {ufc}: {"; ".join(bad)}'); continue
             r.update(norm)
-            r['verify_note'] = f'unit corrected to {ufc} ({now()}): {why}' + (f"; {r['verify_note']}" if r.get('verify_note') else '')
+            r['verify_note'] = f'unit corrected to {ufc} ({now()}): {reason(rid)}' + (f"; {r['verify_note']}" if r.get('verify_note') else '')
             r['checked'] = now()
+            if cens:
+                r.pop('bound_note', None)  # it said why the limit had not converted
+                brows[limits[rid]] = r
+                relimited.append(r)
+                print(f"{rid}: {r['metric']} limit {r['raw_value']} {r['raw_unit']} -> {r['bound']:.4g} {r['unit']}"); continue
             if rid in rows:
                 lines[rows[rid]] = json.dumps(r, ensure_ascii=False) + '\n'
                 fixed.append(r)
@@ -3945,14 +4369,19 @@ def cmd_unitfix(ufc, why, *ids):
                 recovered.setdefault(r['pmid'], []).append(r)
             print(f"{rid}: {r['metric']} {r['raw_value']} {r['raw_unit']} -> {r['value']:.4g} {r['unit']}"
                   + ('' if rid in rows else ' (back from an audit drop or a limit reject)'))
-        tmp = CATALOG.with_suffix(f'.jsonl.{os.getpid()}.tmp')
-        tmp.write_text(''.join(lines))
-        os.replace(tmp, CATALOG)
+        for path, changed, out in ((CATALOG, fixed or recovered, lines),
+                                   (BOUNDS, relimited, (json.dumps(r, ensure_ascii=False) + '\n' for r in brows))):
+            if changed:
+                tmp = path.with_suffix(f'.jsonl.{os.getpid()}.tmp')
+                tmp.write_text(''.join(out))
+                os.replace(tmp, path)
         for r in fixed:
-            log(r['pmid'], 'unitfix', r['row_id'], ufc, why)
+            log(r['pmid'], 'unitfix', r['row_id'], ufc, reason(r['row_id']))
+        for r in relimited:
+            log(r['pmid'], 'unitfix_bound', r['row_id'], ufc, reason(r['row_id']))
         for pmid, rs in recovered.items():
-            log(pmid, 'recover', f'kept={len(rs)}', 'dup=0', 'rejected=0', 'still_rejected=0', 'reason=unitfix', why)
-    return {r['row_id'] for r in fixed} | {r['row_id'] for rs in recovered.values() for r in rs}
+            log(pmid, 'recover', f'kept={len(rs)}', 'dup=0', 'rejected=0', 'still_rejected=0', 'reason=unitfix', reason(rs[0]['row_id']))
+    return {r['row_id'] for r in fixed + relimited} | {r['row_id'] for rs in recovered.values() for r in rs}
 
 
 def cmd_restore(why, *ids):
@@ -4278,6 +4707,18 @@ def clean_ec(text):
     return '; '.join(dict.fromkeys(out))
 
 
+# Cached substrate structures enrich asks for again while their cached answer is 'none': a later rule resolves each, and
+# nothing in the cache tells structures.refuted_all so, since a cached 'none' names no SABIO-RK compound (the re-review
+# of 2026-12-22): 11913972's ferricyanide (5 Km values), whose same-paper SABIO-RK compound 2018 is drawn as ChEBI's
+# ferricyanide since cb795a2f, its InChI's pieces having been refused before.
+ASK_AGAIN = {'11913972|ferricyanide (k3fe(cn)6)'}
+
+
+def ask_again(k, e):
+    """A cached substrate structure (key, entry) that enrich asks for again although no rule refuses it (ASK_AGAIN)."""
+    return k in ASK_AGAIN and e.get('route') == 'none'
+
+
 def cmd_enrich():
     """UniProt accession + sequence and substrate SMILES for every catalog row (cached, so reruns are cheap)."""
     from enrich import Cache
@@ -4307,7 +4748,7 @@ def cmd_enrich():
             ids.save(); sm.save()
     ids.save(); sm.save()
     from enrich import uniprot_ec, pick_by_mutations
-    from sequences import unshare_cited
+    from sequences import unshare_cited, chains, names
     muts, paper = {}, {}
     for line in open(CATALOG):
         if not line.strip():
@@ -4330,6 +4771,10 @@ def cmd_enrich():
                 sequence(v['seq_ref'])
             if v.get('acc') and 'ec' not in v:
                 v['ec'] = uniprot_ec(v['acc'])
+            listed = [e for e in str(v.get('ec') or '').split('; ') if e]
+            if v.get('acc') and listed and (any('polyprotein' in n.lower() for n in names(v['acc']))
+                                            or ('2.7.7.48' in listed and any(e.startswith('3.4.') for e in listed))):
+                chains(v['acc'])  # a polyprotein's chains, cached for the export's chain_ec (offline exports read the cache)
         except (RuntimeError, ValueError):
             failed += 1
     ids.save()
@@ -4346,8 +4791,21 @@ def cmd_enrich():
         for x in group:
             printed.setdefault(x['pmid'], set()).update(
                 n for n in [x.get('substrate'), x.get('substrate_full_name')] + re.split(r'\s*(?:\+|;)\s*', x.get('cosubstrate') or '') if n)
+    from structures import MACRO, GENERIC, refuted_all, opsin, _bare_name
+    refuted, unread = set(), 0  # refuted entries left after the loop (a failed lookup) wait for the next enrich
+    try:  # one OPSIN call reads the full names structures.full_name_refutes may compare (new substrates' too)
+        refuted = refuted_all({k: sm[k] for k in subs if k in sm}, {k: (g[0].get('substrate_full_name'), g[0].get('substrate')) for k, g in subs.items()},
+                              {k: g[0].get('ec') or ids.get(ident_key(g[0]), {}).get('ec', '') for k, g in subs.items()})
+        opsin([x for k, g in subs.items() if k not in sm for f in [str(g[0].get('substrate_full_name') or '').strip()] if f for x in (f, _bare_name(f))])
+    except RuntimeError:
+        failed += 1; unread = 1  # OPSIN failed: cached structures stay as they are this run
     for k, group in subs.items():
-        if k in sm and not provisional(sm[k]):  # provisional: OPSIN's answer while PubChem refused, asked again
+        # provisional: OPSIN's answer while PubChem refused, asked again; a structure cached for a name MACRO or GENERIC
+        # now names as a macromolecule, or found under another name than the printed full name that this full name now
+        # says is another compound (structures.full_name_refutes), is asked again (a rule added since it was found)
+        name = next((str(n).strip() for n in (group[0].get('substrate_full_name'), group[0].get('substrate')) if n and str(n).strip()), '')
+        if k in sm and not provisional(sm[k]) and not (sm[k].get('smiles') and (MACRO.search(name) or GENERIC.search(name))) \
+                and k not in refuted and not ask_again(k, sm[k]):
             continue
         if ident_key(group[0]) not in ids:
             continue  # its protein lookup failed this run: wait, so the Rhea route can use the accession next run
@@ -4357,7 +4815,7 @@ def cmd_enrich():
                                   ROOT / 'sources' / 'db_values.tsv')
             sm[k] = find_smiles([r.get('substrate_full_name'), r.get('substrate')], ec=r.get('ec') or idr.get('ec', ''),
                                 uniprot=idr.get('acc', ''), pmid=r['pmid'], db_rows=db, paper_names=printed.get(r['pmid'], ()))
-            new_sm += 1
+            new_sm += 1; refuted.discard(k)
         except (RuntimeError, ValueError):
             failed += 1  # network/OPSIN trouble or an odd answer: not cached, retried next run
     sm.save()
@@ -4376,7 +4834,7 @@ def cmd_enrich():
     save_lookups()
     found = sum(1 for v in ids.values() if v.get('acc'))
     smiles = sum(1 for v in sm.values() if v.get('smiles'))
-    waiting = len({ident_key(r) for r in rows} - set(ids)) + sum(1 for k in subs if k not in sm or provisional(sm[k]))
+    waiting = len({ident_key(r) for r in rows} - set(ids)) + sum(1 for k in subs if k not in sm or provisional(sm[k])) + len(refuted) + unread
     refused = ','.join(sorted(_refused)) or '-'  # status shows these: they wait for the next enrich, not for a person
     log('-', 'enrich', f'enzymes={len(ids)} with_uniprot={found}', f'substrates={len(sm)} with_smiles={smiles}',
         f'waiting={waiting}', f'refused={refused}')
@@ -4423,6 +4881,73 @@ NOT_THIS_PROTEIN = re.compile(r'coupl|auxiliary|excess|helper enzyme|reporter', 
 # residues 40-463', 'residues 1-305, C-terminal His6-tag', 'mature CpdB, amino acids 20-647'; PMIDs 21087930, 18275836)
 SPAN_CLAUSE = re.compile(r'(?:^|[,;(]\s*)(?:full-length\s*\(?\s*)?(?:residues?|amino acids?)\s+(\d+)\s*[-\u2013]\s*(\d+)', re.I)
 CHIMERA = re.compile(r'chim|replaced (?:by|with)|swapp|hybrid', re.I)  # another protein's segments: no UniProt span
+# A span the construct names as removed, not kept ('signal peptide (residues 1-29) excluded', 'lacking the plastid
+# localization sequence (residues 1-48)', 'N-terminal truncation of residues 1-19'): until 2026-12-09 such a span was read
+# as the measured one, so those records held the removed piece as their sequence (found through the Stats figure
+# Substrate and enzyme size). The span is removed when a removal word follows it, or follows it inside the parenthesis
+# that holds it ('(residues 1-49, cytoplasmic tail and transmembrane region, removed at the PstI site)'; not a tag's
+# removal), or comes before it with at most six words and no clause break between: for a span from residue 1 or 2
+# unless those words are about the C terminus, for a later span only when they are ('lacking the predicted C-terminal
+# transmembrane region (residues 472-494)'). 'without its signal peptide (residues 23-400)', 'lacking the C-terminal 10
+# residues (residues 1-240 ...)', 'C terminus truncated after residue E392 (residues 1-392)', 'residues 26-527 (signal
+# peptide removed; ...)' and 'residues 1-182 expressed (C-terminal Ser183-Arg188 deleted)' keep their span. A span after
+# 'coexpressed with <partner> (' is the partner's (25647642's tPAD1); a propeptide or leader span 'retained' is part of
+# the whole precursor (33554108); a reader's 'start residue ... not stated' leaves the span unread (22493446).
+REMOVED_AFTER = re.compile(r'\s*\)?\s*(?:(?:was|were|is|are|has been|had been)\s+)?'
+                           r'(?:excluded|removed|deleted|omitted|cleaved off|missing)\b', re.I)
+REMOVED_WORD = re.compile(r'\b(?:excluded|removed|deleted|omitted|cleaved off)\b', re.I)
+REMOVED_BEFORE = re.compile(r'\b(?:lacking|without|minus|devoid of|deleted|deletion of|removal of|removing|excluding|'
+                            r'truncation of)[^\w;,:.]+(?:[\w-]+[^\w;,:.]+){0,6}$', re.I)
+C_END = re.compile(r'\bC-?\s?termin|carboxy', re.I)
+PARTNER = re.compile(r'\bco-?expressed with\b[^;)]*$', re.I)
+RETAINED = re.compile(r'\s*\)?\s*(?:(?:was|were|is|are)\s+)?(?:retained|kept)\b', re.I)
+PIECE = re.compile(r'pro-?(?:peptide|region|segment|sequence)|(?:signal|transit|targeting|leader) (?:peptide|sequence)'
+                   r'|leader', re.I)
+NOT_STATED = re.compile(r'\b(?:start(?:ing)?|first|N-terminal) (?:residue|amino acid|position)\b[^;)]{0,60}'
+                        r'\bnot (?:stated|given|specified|reported)\b', re.I)  # not 'myc-less construct not stated'
+# An N-terminal span the words just before it name as a leader is the leader's, not the construct's: removed ('in place
+# of the predicted signal sequence (residues 1-21)'), or kept as part of the whole chain when the clause says so
+# ('full-length ChoM2 including the putative signal peptide (residues 1-23)').
+INCLUDED = re.compile(r'\b(?:including|includes|retaining|full-length)\b', re.I)
+LEADER_END = re.compile(r'(?:' + PIECE.pattern + r')s?(?:\s*/\s*pro-?region)?\s*\(?\s*$', re.I)  # not 'signal peptide plus'
+# Two spans of one chain joined by a linker or fused ('NS4A residues 21-32 - GSGS linker - NS3 residues 3-181'), or by
+# '+' where the text names no complex or subunits ('rat CPE residues 1-42 (signal sequence and proregion) + six His
+# residues + human ECE-2b residues 81-766'): no one UniProt span, so unread. '+' between a complex's subunits
+# ('NatC complex: Naa30ΔC17 (residues 1-159) + full-length Naa35 ...') and a protein named '...-Linker' are not fusions.
+SPAN_WORD = r'(?:residues?|amino acids?)\s+\d+\s*[-–]\s*\d+'
+FUSED = re.compile(SPAN_WORD + r'.{0,80}?(?:(?<![-/\w])linker\b|\bfused\b|\bjoined\b).{0,120}?' + SPAN_WORD, re.I | re.S)
+PLUS = re.compile(SPAN_WORD + r'.{0,80}?\+.{0,120}?' + SPAN_WORD, re.I | re.S)
+COMPLEX = re.compile(r'\bcomplex|\bsubunit|\bheterodimer|\bco-?(?:purified|expressed)\b', re.I)
+
+
+def fusion(seg):
+    return bool(FUSED.search(seg) or PLUS.search(seg) and not COMPLEX.search(seg))
+
+
+def kept_span(spec, seg, m):
+    """spec with the 'residues a-b' span of match m (groups 1, 2) as the measured construct, or, when the text names
+    that span as removed, the rest: an N-terminal piece sets the start after it; another removed piece leaves the span
+    unread, as a deleted internal range does. None when the span is not this construct's (a co-expressed partner's, or
+    a retained propeptide of the whole precursor)."""
+    lo, hi = int(m.group(1)), int(m.group(2))
+    word = re.search(r'(?:residues?|amino acids?)\s+$', seg[:m.start(1)], re.I)
+    before = seg[:word.start() if word else m.start(1)]
+    if PARTNER.search(before) or RETAINED.match(seg, m.end()) and PIECE.search(before[-60:]):
+        return None
+    if NOT_STATED.search(seg):
+        return {**spec, 'start': None, 'end': None}
+    clause = re.split(r'[;,:.]', before)[-1]
+    leader = lo in (1, 2) and LEADER_END.search(clause)
+    if leader and INCLUDED.search(clause):
+        return None
+    inside = seg[m.end():].split(';')[0].split(')')[0] if before.rfind('(') > before.rfind(')') else ''
+    said = REMOVED_WORD.search(inside)
+    b = REMOVED_BEFORE.search(before)
+    removed = (leader or REMOVED_AFTER.match(seg, m.end()) or said and 'tag' not in inside[:said.start()].lower()
+               or b and (lo in (1, 2)) != bool(C_END.search(b.group(0))))
+    if not removed:
+        return {**spec, 'start': lo, 'end': hi}
+    return {**spec, 'start': hi + 1 if lo in (1, 2) else None, 'end': None}
 
 
 def construct_spec(row):
@@ -4431,11 +4956,11 @@ def construct_spec(row):
     described, else {'text', 'start', 'end', 'res'} in the paper's numbering; start/end None = stated but not readable."""
     if (row.get('construct') or '').strip():
         seg = row['construct'].strip()
-        if CHIMERA.search(seg) and re.search(r'\d', seg):
+        if CHIMERA.search(seg) and re.search(r'\d', seg) or fusion(seg):
             return {'text': seg, 'start': None, 'end': None, 'res': ''}
         m = SPAN_CLAUSE.search(seg)
         if m and not CONSTRUCT_WORDS.search(seg):
-            return {'text': seg, 'start': int(m.group(1)), 'end': int(m.group(2)), 'res': ''}
+            return kept_span({'text': seg, 'start': None, 'end': None, 'res': ''}, seg, m)
         segs = [seg]
     else:
         segs = [x.strip() for x in ' ; '.join(x for x in (row.get('variant'), row.get('conditions')) if x).split(';')]
@@ -4445,6 +4970,8 @@ def construct_spec(row):
     segs.sort(key=lambda x: 0 if re.search(r'construct|truncat|expressed|domain', x, re.I) else 1)
     seg = segs[0]
     spec = {'text': seg, 'start': None, 'end': None, 'res': ''}
+    if fusion(seg):
+        return spec
     aa = '|'.join(AA)
     d = re.search(r'(?:lacking|without|deleted|deletion of|removal of|Δ)\W{0,10}(?:residues?\s+)?(\d+)\s*[-–]\s*(\d+)', seg, re.I)
     if d:  # a deleted range: N-terminal deletions set the start; an internal one is not a span we can trim
@@ -4453,8 +4980,7 @@ def construct_spec(row):
         return spec
     m = re.search(r'residues?\s+(\d+)\s*[-–]\s*(\d+)', seg, re.I)
     if m:
-        spec.update(start=int(m.group(1)), end=int(m.group(2)))
-        return spec
+        return kept_span(spec, seg, m)
     for m in re.finditer(r'truncated\s+(?:at|to|before|from)\s+(' + aa + r'|[A-Z])\s?-?(\d+)', seg):
         if re.search(r'C-?\s*terminal(?:ly)?\s*$', seg[max(0, m.start() - 25):m.start()], re.I):
             spec['end'] = int(m.group(2))
@@ -4624,6 +5150,173 @@ def evidence_of(r):
     return out
 
 
+# A polyprotein's EC numbers in UniProt belong to the enzymes cut from it (SARS-CoV-2's replicase polyprotein 1ab lists
+# twelve, a flavivirus genome polyprotein six): a record of one of them takes the EC of the chain its name names, of the
+# kind of enzyme its name names (chain_ec), so a protease is not filed under the polymerase's EC (the site's EC 2.7.7.48
+# page listed 171 protease records of its 215; the sweep of 2026-12-05). A protease takes no UniProt EC outside 3.4 at
+# all (Q91H74, a dengue fragment UniProt names by its polymerase, gave NS2B-NS3 protease EC 2.7.7.48). An enzyme with
+# several activities of its own (DNA polymerase beta's lyase, LTA4H's aminopeptidase) keeps every EC.
+PROTEASE = r'proteas|proteinas|peptidas|(?:\bM|3CL|\bPL|NS3|\b3C|\b2A)\^?\{?pro\b|\bpro\)'
+# The kinds of enzyme a polyprotein record's name can name: (activity words, coronavirus nsp numbers, EC prefixes, the
+# words a kind's EC names use, to choose among several ECs of one chain; None: keep them all). The words decide; an nsp
+# number counts only in a name with no activity word, and only when it names one kind (nsp14 alone is both the cap
+# methyltransferase and the proofreading exonuclease: no EC). A name with an activity no kind here covers (NiRAN,
+# capping, RT, integrase ...) gets no EC from the polyprotein. A coronavirus main protease is a cysteine protease of
+# 3.4.22: where UniProt gives its nsp5 no complete EC (MERS-CoV, HCoV-229E, OC43 ...), the polyprotein's one complete 3.4
+# EC is PLpro's deubiquitinase 3.4.19.12 (the reviews of 2026-12-06). Within a polyprotein 'PR' is its protease too
+# ('Ty1 PR', 'HIV-1 PR'); elsewhere it is no activity ('PR domain-containing protein 9', 'PR-SET7').
+MAIN_PROTEASE = (re.compile(r'\bM\^?\{?pro\b|3CL|3C-like|\bmain prote(?:in)?ase', re.I), None, ('3.4.22.',), None)
+POLY_CLASSES = (MAIN_PROTEASE,
+                (re.compile(PROTEASE + r'|(?-i:\bPR\b)', re.I), re.compile(r'\bnsp ?[35]\b', re.I), ('3.4.',), None),
+                (re.compile(r'polymeras|\bRdRp\b', re.I), re.compile(r'\bnsp ?12\b', re.I), ('2.7.7.',),
+                 re.compile(r'polymeras', re.I)),
+                (re.compile(r'helicas|\bNTPase\b|\bATPase\b', re.I), re.compile(r'\bnsp ?13\b', re.I), ('3.6.', '5.6.2.'),
+                 re.compile(r'helicas|triphosphat|NTPase|ATPase', re.I)),
+                (re.compile(r'(?<!hydroxy)methyltransferas|\bMTase\b', re.I), re.compile(r'\bnsp ?1[46]\b', re.I), ('2.1.1.',),
+                 re.compile(r'methyltransferas', re.I)),
+                (re.compile(r'exo(?:ribo)?nucleas|\bExoN\b', re.I), re.compile(r'\bnsp ?14\b', re.I),
+                 ('3.1.11.', '3.1.13.', '3.1.14.', '3.1.15.', '3.1.16.'), re.compile(r'exo\w*nucleas', re.I)),
+                (re.compile(r'endo(?:ribo)?nucleas|\bN?EndoU\b', re.I), re.compile(r'\bnsp ?15\b', re.I),
+                 ('4.6.1.', '3.1.21.', '3.1.26.', '3.1.27.', '3.1.30.', '3.1.31.'), re.compile(r'endo\w*nucleas|uridylate', re.I)),
+                # nsp3's macrodomain (Mac1, ADRP, the X domain) is an ADP-ribosyl hydrolase, which UniProt gives as 3.2.2.-
+                (re.compile(r"macro[- ]?domain|\bmacro ?1\b|\bMac[- ]?1\b|\bADRP\b|ADP-ribos|\bX[- ]domain\b", re.I), None,
+                 ('3.2.2.',), None))
+OTHER_ACTIVITY = re.compile(r'NiRAN|nucleotidyl|guanylyl|adenylyl|uridylyl|capping|triphosphatas|\bRTPase\b|NMPyl'
+                            r'|\bRT\b|reverse transcriptase|integrase|RNase H|ribonuclease H', re.I)
+# 'protease' as a modifier names no protease: 'HIV-1 RT from a protease-inhibitor resistant isolate'
+PROTEASE_MODIFIER = re.compile(r'\bprotease[- ](?:inhibitor|resistan|cleav|process|treat|digest|sensitiv|deficien)\w*'
+                               r'|\b(?:with|by|after|from) (?:the |a )?protease\b', re.I)
+
+
+def poly_kinds(enzyme):
+    """The POLY_CLASSES a polyprotein record's name names ([] none; None: no EC from the polyprotein, the name being
+    ambiguous or naming an activity no kind covers)."""
+    text = PROTEASE_MODIFIER.sub(' ', enzyme or '')
+    said = [c for c in POLY_CLASSES if c[0].search(text)]
+    if MAIN_PROTEASE in said:  # a main protease is that kind of protease only
+        said = [c for c in said if c is MAIN_PROTEASE or not c[2][0].startswith('3.4.')]
+    if OTHER_ACTIVITY.search(text):
+        return None
+    if said:
+        return said
+    said = [c for c in POLY_CLASSES if c[1] is not None and c[1].search(text)]
+    return said if len(said) <= 1 else None
+
+
+def uniprot_ec(ec, acc, enzyme, context=''):
+    """The record's EC from UniProt's for its protein (`ec`, clean_ec's '; '-joined form): see POLY_CLASSES. context:
+    the record's substrate, cosubstrate and conditions (a DNA or RNA helicase assay, chain_ec)."""
+    from sequences import names
+    parts = [e for e in ec.split('; ') if e]
+    poly = (any('polyprotein' in n.lower() for n in names(acc)) if acc else False) or (
+        '2.7.7.48' in parts and any(e.startswith('3.4.') for e in parts))
+    if poly:
+        return chain_ec(acc, enzyme, poly_kinds(enzyme), parts, context)
+    if re.search(PROTEASE, enzyme or '', re.I) and not any(e.startswith('3.4.') for e in parts):
+        return ''
+    return ec
+
+
+_ec_names = {}
+
+
+def ec_name(ec):
+    """BRENDA's recommended name of an EC number (cloudflare/ec_names.tsv, what the site's EC pages show), or ''. Without
+    the file (a copy of the code alone) every name is '': chain_ec then only keeps less (it never fails)."""
+    if not _ec_names:
+        try:
+            with open(ROOT / 'cloudflare' / 'ec_names.tsv', newline='', encoding='utf-8') as fh:
+                _ec_names.update((r['ec'], r['name']) for r in csv.DictReader(fh, delimiter='\t') if r.get('name'))
+        except (OSError, KeyError, csv.Error) as e:
+            print(f'note: no EC names ({e}); polyprotein ECs are chosen without them', file=sys.stderr)
+        _ec_names.setdefault('', '')
+    return _ec_names.get(ec, '')
+
+
+# names that only say the kind of enzyme (HIV-1 Gag-Pol's protease chain is 'Protease'): they name no chain
+GENERIC_CHAIN = {'protease', 'peptidase', 'helicase', 'polymerase', 'integrase', 'ntpase', 'atpase', 'methyltransferase',
+                 'exonuclease', 'endonuclease', 'reversetranscriptase', 'capsidprotein', 'coatprotein', 'matrixprotein',
+                 'nucleocapsidprotein', 'envelopeprotein', 'membraneprotein', 'leaderprotein'}
+
+
+def chain_ec(acc, enzyme, kinds, parts, context=''):
+    """A polyprotein record's EC. A chain of the polyprotein (UniProt's contains, sequences.chains) is named when one of
+    UniProt's names for it, or the recommended name of one of its ECs, is a run of whole words of the record's name,
+    punctuation aside ('Main protease', 'Mpro' in 'M^{pro}', '3CL-PRO' in '3CLpro', 'nsp13', 'nuclear-inclusion-a
+    endopeptidase'; proteinase and protease alike; never a bare kind like 'Protease', and digits never join digits:
+    'nsp1-3' is not nsp13).
+    - An EC whose recommended name the record's name quotes is the answer, when a chain carries it ('mRNA
+      guanylyltransferase (nsp12)': 2.7.7.50, 'hepacivirin'); else none for kinds None (poly_kinds).
+    - Else the named chains' complete ECs of the named kind that UniProt lists for the protein; several of one kind are
+      narrowed to those whose recommended name says the kind (nsp12's 2.7.7.48, not its capping 2.7.7.50), and of a DNA
+      and an RNA helicase to the one the record's name, substrate or conditions say (SARS-CoV-2 nsp13 unwinding dsDNA:
+      3.6.4.12). None when the named chains carry no complete EC of the kind (MERS-CoV's nsp5: 3.4.22.- only; nsp8: no
+      EC), carry different ones, or, for a name of no kind, ECs of several kinds.
+    - No chain named: the protein's one complete EC of the named kind, when one chain alone carries ECs of that kind
+      (HIV-1 protease 3.4.23.16; not HCV NS2, whose own EC is 3.4.22.-, beside NS3's 3.4.21.98).
+    Offline, or with UniProt's chains unreadable: the one complete EC of the named kind, else none (as on 5 Dec).
+    Since 2026-12-06 (the 5 Dec rule left SARS-CoV-2 main protease, nsp13, PLpro and RdRp records with no EC and gave
+    MERS-CoV's main protease PLpro's 3.4.19.12; two reviews' cases are in tools/test_chain_ec.py)."""
+    from sequences import chains
+    named = tuple(p for c in kinds or [] for p in c[2])
+    whole = [e for e in parts if named and e.startswith(named) and '-' not in e]
+    try:
+        found = chains(acc) if acc else []
+    except (RuntimeError, ValueError):
+        return whole[0] if kinds is not None and len(whole) == 1 else ''
+    words = lambda s: re.findall(r'[a-z0-9]+', re.sub(r'proteinase', 'protease', (s or '').lower()))
+    have = words(enzyme)
+    runs = set()
+    for i in range(len(have)):
+        run = have[i]
+        runs.add(run)
+        for j in range(i + 1, len(have)):
+            if run[-1].isdigit() and have[j][0].isdigit():
+                break
+            run += have[j]
+            runs.add(run)
+    said = lambda label: (lambda w: len(w) >= 4 and w not in GENERIC_CHAIN and w in runs)(''.join(words(label)))
+    of_kind = lambda e: not named or e.startswith(named)
+    named_chains, quoted = [], set()
+    for chain in found:
+        by_ec = [e for e in chain['ecs'] if '-' not in e and e in parts and said(ec_name(e))]
+        quoted.update(by_ec)
+        if by_ec or any(said(n) for n in chain['names']):
+            named_chains.append(chain)
+    if quoted:
+        return '; '.join(sorted(quoted))
+    if kinds is None:  # an ambiguous name, or an activity no kind covers, that quotes no EC's name
+        return ''
+    if not named_chains:
+        carriers = [c for c in found if any(of_kind(e) for e in c['ecs'])]
+        return whole[0] if len(whole) == 1 and (not found or len(carriers) == 1) else ''
+    sets = {tuple(sorted(e for e in c['ecs'] if '-' not in e and e in parts and of_kind(e))) for c in named_chains}
+    sets.discard(())
+    if len(sets) != 1 or any(not any(of_kind(e) and '-' not in e and e in parts for e in c['ecs'])
+                             and any(of_kind(e) for e in c['ecs']) for c in named_chains):
+        return ''
+    ecs = list(next(iter(sets)))
+    classes = [c for c in POLY_CLASSES[1:] if any(e.startswith(c[2]) for e in ecs)]
+    if not kinds and len(classes) + any(not any(e.startswith(c[2]) for c in POLY_CLASSES[1:]) for e in ecs) > 1:
+        return ''  # a name of no kind, a chain of several: which activity was measured is unknown
+    keep = []
+    for c in classes or [None]:
+        group = [e for e in ecs if c is None or e.startswith(c[2])]
+        if c is not None and c[3] is not None and len(group) > 1:
+            group = [e for e in group if c[3].search(ec_name(e))] or group
+        keep += [e for e in group if e not in keep]
+    keep += [e for e in ecs if e not in keep and not any(e.startswith(c[2]) for c in POLY_CLASSES[1:])]
+    dna = [e for e in keep if re.search(r'\bDNA\b', ec_name(e))]
+    rna = [e for e in keep if re.search(r'\bRNA\b', ec_name(e)) and e not in dna]
+    if dna and rna:
+        text = f'{enzyme} {context}'
+        says_dna = bool(re.search(r'\b[a-z]{0,2}dna\b', text, re.I))
+        says_rna = bool(re.search(r'\b[a-z]{0,2}rna\b', text, re.I))
+        if says_dna != says_rna:
+            keep = [e for e in keep if e not in (rna if says_dna else dna)]
+    return '; '.join(sorted(keep))
+
+
 def wide(part, ids, sm, paired, muts=None, db=None, forms=None, no_derive=False):
     """One measurement (kcat, Km, kcat/Km side by side) in the old catalog's field names. no_derive: its printed line's
     kcat/Km was replaced by the authors' correction (stored under the notice), so none is worked out here."""
@@ -4706,7 +5399,9 @@ def wide(part, ids, sm, paired, muts=None, db=None, forms=None, no_derive=False)
     ec = clean_ec(base.get('ec'))  # as printed, in the standard form
     ec, ec_src = ec, 'paper' if ec else ''
     if not ec and idr.get('ec'):
-        ec, ec_src = clean_ec(idr['ec']), f"UniProt {idr['acc']}"
+        ec = uniprot_ec(clean_ec(idr['ec']), idr.get('acc', ''), who.get('enzyme', ''),
+                        ' '.join(str(base.get(k) or '') for k in ('substrate', 'substrate_full_name', 'cosubstrate', 'conditions')))
+        ec_src = f"UniProt {idr['acc']}" if ec else ''
     b = db or {}
     return {
         'measurement_id': mid,
@@ -4750,7 +5445,10 @@ FLAT = ['measurement_id', 'pubmed_id', 'doi', 'ec_number', 'enzyme_name', 'organ
         'kcat_over_km', 'kcat_over_km_source', 'kcat_err', 'km_err', 'kcat_over_km_err', 'km_mg_per_ml', 'kcat_over_km_ml_per_mg_s',
         'ph', 'temperature_c', 'conditions', 'kcat_note', 'km_note', 'kcat_over_km_note',
         'substrate_chebi', 'substrate_inchikey', 'substrate_pubchem_cid', 'taxon_id', 'organism_source',
-        'kcat_bound', 'km_bound', 'kcat_over_km_bound', *STAMP, 'provenance_how', 'sequence']
+        'kcat_bound', 'km_bound', 'kcat_over_km_bound', *STAMP, 'provenance_how', 'sequence',
+        'reaction', 'products_source', 'rhea_id', 'rhea_found_by', 'brenda_ec', 'brenda_found_by', 'sabio_entry', 'sabio_found_by',
+        'products_reason', 'stoichiometry', 'reaction_balance', 'reaction_completed',
+        'reaction_as_written', *paper_products.FIELDS]  # the products as a list: catlog_wide.jsonl
 # catlog_bounds.csv: one censored value per line (bounds.jsonl), with the record it joined (measurement_id) if any
 BOUND_FLAT = ['row_id', 'measurement_id', 'pubmed_id', 'doi', 'enzyme_name', 'ec_number', 'organism', 'uniprot_id', 'variant', 'construct',
               'substrate_name', 'cosubstrate', 'metric', 'censored', 'bound', 'bound_unit', 'bound_note', 'raw_value', 'raw_unit',
@@ -4782,6 +5480,7 @@ def attach_bounds(out, groups, bounds):
     metric for one record, or a value that fits several records, join none. Sets kcat_bound / km_bound /
     kcat_over_km_bound and bound_row_ids on every record (never the numeric columns), clears a kcat/Km derived from kcat ÷ Km
     where the paper prints that kcat/Km as a bound, and returns {row_id: measurement_id or ''} for catlog_bounds."""
+    from enrich import binomial
     num = lambda v: f'{float(v):g}' if isnum(v) else str(v if v is not None else '').strip().lower()  # 25 = 25.0
     key = lambda r: tuple(num(r.get(k)) if k in ('pH', 'temperature_C') else str(r.get(k, '')).strip().lower() for k in IDENT) \
         + (construct_of(r), gene_of(r))
@@ -4800,9 +5499,12 @@ def attach_bounds(out, groups, bounds):
         if not near:  # a pass for censored values only words the assay its own way ('spectrophotometric hydrolysis assay'
             # for 'spectrophotometric, complete hydrolysis time courses', 17207608): the same printed table line, enzyme,
             # variant, substrate, pH and temperature, and a record whose slot for this metric is empty, is that record
+            # (and the same organism: 14719800's line prints human and papaya QC side by side, and its human 'n.r.' cells
+            # had joined the papaya record, enzyme_core dropping '(human QC)'; the review of 2026-12-05)
             line = squash(b.get('quote', ''))
             same = lambda r: (squash(r.get('quote', '')) == line and enzyme_core(r) == enzyme_core(b) and same_variant(r, b)
                               and squash(r.get('substrate', '')) == squash(b.get('substrate', ''))
+                              and binomial(str(r.get('organism') or '').strip()) == binomial(str(b.get('organism') or '').strip())
                               and all(num(r.get(k)) == num(b.get(k)) for k in ('pH', 'temperature_C')))
             cand = [i for i in papers.get(b['pmid'], []) if any(same(r) for r in groups[i])]
             if len(cand) == 1 and b['metric'] not in {r['metric'] for r in groups[cand[0]]} and line:
@@ -4845,7 +5547,7 @@ def bound_record(b, mid, ids, doi, ec=''):
             'metric': b['metric'], 'censored': b['censored'], 'bound': b.get('bound'), 'bound_unit': b.get('unit') or '',
             'bound_note': b.get('bound_note', ''), 'raw_value': b.get('raw_value', ''), 'raw_unit': b.get('raw_unit', ''),
             'limit': b.get('limit', ''), 'ph': b.get('pH'), 'temperature_c': t, 'conditions': b.get('conditions', ''),
-            'metric_note': b.get('metric_note', ''), 'location': b.get('location', ''), 'quote': b.get('quote', ''),
+            'metric_note': value_note(b), 'location': b.get('location', ''), 'quote': b.get('quote', ''),
             'reasoning': {'read': b.get('reasoning', ''), 'verify': b.get('verify_note', ''),
                           **({'corrected': b['corrected']} if b.get('corrected') else {})},
             'provenance': provenance({b['metric']: b})}
@@ -4880,6 +5582,47 @@ def add_ids(out):
     ids.save()
 
 
+# The compounds of nearly every reaction (nucleotides, NAD(P)(H), CoA, flavins, SAM, glutathione, water, O2, H+, CO2,
+# phosphate, diphosphate, H2O2, NH4+, Mg2+, Na+, K+, Ca2+; ChEBI at pH 7.3): they never tell one activity from another.
+COMMON_COMPOUNDS = {'CHEBI:' + x for x in ('30616 456216 456215 37565 58189 57540 57945 58349 57783 57287 57288 57692 58307 '
+                                          '58210 57618 59789 57856 57925 58297 15377 15379 15378 16526 43474 33019 16240 '
+                                          '28938 18420 29101 29103 29108').split()}
+
+
+def reaction_ec(out):
+    """A protein whose UniProt entry lists several ECs (a side reaction: triosephosphate isomerase's methylglyoxal
+    synthase, PHGDH's malate dehydrogenase; a second activity: PchB's chorismate mutase), and none of them the one the
+    databases list the record's value under (database_ec), gives a record only those whose
+    Rhea reactions take part its substrate in, when some do and some do not: the measured reaction (PchB with
+    isochorismate 4.2.99.21, with chorismate 5.4.99.5; hematopoietic PGD synthase with CDNB its glutathione transferase
+    2.5.1.18). The site's EC pages list a record under every EC it carries (the sweep of 2026-12-05: 2,170 records
+    carried another reaction's EC). A substrate with no ChEBI ID, one of COMMON_COMPOUNDS, or in all or none of them
+    leaves the list as it is."""
+    ref = ROOT / 'sources' / 'ref'
+    ph, takes = {}, defaultdict(set)
+    with open(ref / 'chebi_pH7_3_mapping.tsv') as fh:
+        next(fh)
+        for line in fh:
+            a, b = line.split('\t')[:2]
+            ph[f'CHEBI:{a}'] = f'CHEBI:{b}'
+    with open(ref / 'rhea_participants.tsv') as fh:
+        next(fh)
+        for line in fh:
+            cols = line.rstrip('\n').split('\t')
+            if len(cols) >= 4:
+                for ec in cols[3].split(';'):
+                    if ec.strip():
+                        takes[ec.strip().removeprefix('EC:')].update(c for c in cols[2].split(';') if c)
+    for w in out:
+        parts = [e for e in (w.get('ec_number') or '').split('; ') if e]
+        sub = w.get('substrate_chebi') or ''
+        if len(parts) < 2 or not sub or not str(w.get('ec_source') or '').startswith('UniProt ') or ph.get(sub, sub) in COMMON_COMPOUNDS:
+            continue
+        keep = [e for e in parts if takes.get(e, set()) & {sub, ph.get(sub, sub)}]
+        if 0 < len(keep) < len(parts):
+            w['ec_number'] = '; '.join(keep)
+
+
 def database_ec(out, db_ec):
     """No EC in the paper and none from UniProt: the EC the databases list this paper's values under (one full EC), else
     the one EC they list this enzyme's other values in the paper under. A label with its source, never a value; values
@@ -4901,6 +5644,15 @@ def database_ec(out, db_ec):
         return {ec for ec, n in hits.items() if n >= (2 if strict else min(2, printed))}
     def name(w):
         return w['pubmed_id'], w['enzyme_name'], w['organism']
+    # several ECs from UniProt (a side reaction: TIM's methylglyoxal synthase, PHGDH's malate dehydrogenase, PGK's
+    # protein kinase): the one the databases list this very value under, when exactly one is (the sweep of 2026-12-05;
+    # reaction_ec then tries the substrate's Rhea reactions on those it leaves)
+    for w in out:
+        parts = [e for e in w['ec_number'].split('; ') if e]
+        if len(parts) >= 2 and str(w.get('ec_source') or '').startswith('UniProt '):
+            hit = listed(w) & set(parts)
+            if len(hit) == 1:
+                w['ec_number'] = next(iter(hit))
     strong, held = {}, {}
     for w in out:
         strong.setdefault(name(w), set()).update(listed(w, strict=True))
@@ -5002,6 +5754,15 @@ def cmd_export():
             w['measurement_id'] = hashlib.sha1('|'.join([w['measurement_id'], *sorted(w['row_ids'])]).encode()).hexdigest()[:16]
     database_ec(out, db_ec)
     add_ids(out)
+    reaction_ec(out)
+    # the right-hand side: the other side of the enzyme's curated Rhea reaction that holds the record's substrate (and
+    # its cosubstrate), else of BRENDA's curated substrates and products of its EC number, never a model's guess; none,
+    # with the reason, where no one reaction fits (tools/products.py)
+    import products, stoichiometry
+    paper_products.attach(sys.modules[__name__], out, groups)  # what the paper itself says the enzyme makes, with its quote
+    products.fill(out)
+    stoichiometry.fill(out)  # each compound of that reaction with its signed number, what its source left out filled in
+    differ = paper_products.check(out)  # whether the paper's product is one of the reaction's; it changes nothing
     bounds = [json.loads(l) for l in open(BOUNDS) if l.strip()] if BOUNDS.exists() else []
     bound_mid = attach_bounds(out, groups, bounds)  # censored values beside a record's values, never in its numeric columns
     marks = audit_marks()
@@ -5028,11 +5789,14 @@ def cmd_export():
     with whole(WORK / 'db_unmatched.tsv') as fh:
         fh.write('source\tpmid\tec\tmetric\tvalue\tsubstrate\torganism\tcomment\n')
         fh.writelines('\t'.join(f) + '\n' for f in unmatched)
+    with whole(WORK / 'paper_product_check.tsv') as fh:
+        fh.write(differ)
     with whole(ROOT / 'catlog_wide.jsonl') as f:
         for w in out:
             f.write(json.dumps(w, ensure_ascii=False) + '\n')
     with whole(ROOT / 'catlog_wide.csv') as f:
-        cw = csv.DictWriter(f, FLAT, extrasaction='ignore'); cw.writeheader(); cw.writerows({**w, **flat_provenance(w)} for w in out)
+        cw = csv.DictWriter(f, FLAT, extrasaction='ignore'); cw.writeheader()
+        cw.writerows({**w, **flat_provenance(w), 'stoichiometry': stoichiometry.text(w['stoichiometry'])} for w in out)
     with whole(WORK / 'database_compare.json') as f:  # counts per paper for the website's Stats (site build)
         json.dump(compared, f, ensure_ascii=False, indent=1)
     by_mid = {w['measurement_id']: w for w in out}
@@ -5053,8 +5817,8 @@ def cmd_export():
     with whole(ROOT / 'catlog_bounds.csv') as f:
         cw = csv.DictWriter(f, BOUND_FLAT, extrasaction='ignore'); cw.writeheader()
         cw.writerows({**x, **flat_provenance(x)} for x in brecs)
-    for path in (WORK / 'db_unmatched.tsv', ROOT / 'catlog_wide.jsonl', ROOT / 'catlog_wide.csv', WORK / 'database_compare.json',
-                 ROOT / 'catlog_bounds.jsonl', ROOT / 'catlog_bounds.csv'):
+    for path in (WORK / 'db_unmatched.tsv', WORK / 'paper_product_check.tsv', ROOT / 'catlog_wide.jsonl', ROOT / 'catlog_wide.csv',
+                 WORK / 'database_compare.json', ROOT / 'catlog_bounds.jsonl', ROOT / 'catlog_bounds.csv'):
         os.replace(tmp(path), path)
     from dbcompare import NEW_TSV, new_to_databases  # values no database lists for their paper, for paper writing
     new_tsv = ROOT / NEW_TSV
@@ -5069,7 +5833,9 @@ def cmd_export():
           f'sequence {sum(1 for w in out if w["sequence"])}, SMILES {sum(1 for w in out if w["smiles"])}, '
           f'kcat {sum(1 for w in out if w["kcat"])}, Km {sum(1 for w in out if w["km"])}, '
           f'kcat/Km {sum(1 for w in out if w["kcat_over_km"])} (derived {sum(1 for w in out if w["kcat_over_km_source"].startswith("derived"))}), '
-          f'EC {sum(1 for w in out if w["ec_number"])}'
+          f'EC {sum(1 for w in out if w["ec_number"])}, products {sum(1 for w in out if w["products"])}, '
+          f'product named by the paper {sum(1 for w in out if w["paper_product"])} (another than its reaction\'s: '
+          f'{differ.count(chr(10)) - 1}, work/paper_product_check.tsv)'
           + (f' | censored values {len(bounds)} -> catlog_bounds.jsonl / .csv ({sum(1 for v in bound_mid.values() if v)} beside a record)' if bounds else ''))
     checks = [c for w in out for c in w['db_check'].values()]
     comparable = [c for c in checks if c.startswith(('same number', 'number not'))]
@@ -5257,7 +6023,9 @@ def cmd_status(report=False):
             + (f' · {late_left:,} Km-only papers (read by their own chat, most Km numbers first; last in other orders)'
                if late_left else ''),
             '- Need a download: ' + (' · '.join(x for x in need if x) or 'none'),
-            f'- No kinetics {by["no_kinetics"]:,} · unavailable {by["unavailable"]:,}', '']
+            f'- No kinetics {by["no_kinetics"]:,} · unavailable {by["unavailable"]:,}'
+            + (f' · refused by {AGENT_MODEL} {by["refused"]:,} (its safeguards stop them; not read on another model)'
+               if by['refused'] else ''), '']
     asks = [f'{len(checks)} sites to clear' if checks else '', f'{sum(v for _, v in browser)} browser downloads' if browser else '',
             f'{supp_w} supplements' if supp_w else '', f'{redl_w} better copies' if redl_w else '']
     asks = [x for x in asks if x]
@@ -5372,8 +6140,10 @@ if __name__ == '__main__':
      'audit-record': lambda: cmd_audit_record(*a[1:]),
      'dbdiff': lambda: __import__('dbcheck').dbdiff(sys.modules[__name__], a[1:]),
      'dbcheck-record': lambda: __import__('dbcheck').record(sys.modules[__name__], a[1:]),
+     'products-record': lambda: __import__('products_pass').record(sys.modules[__name__], a[1:]),
      'reread': lambda: cmd_reread(a[1], ' '.join(x for x in a[2:] if x != '--fresh') or 'no reason given', '--fresh' in a),
-     'censored': lambda: cmd_censored(int(a[1]) if len(a) > 1 else 6),
+     'censored': lambda: cmd_censored(int(a[1]) if len(a) > 1 else 6, a[2:] == ['refused']) if a[2:] in ([], ['refused'])
+     else sys.exit('usage: catlog.py censored N [refused]'),
      'limitfix': lambda: cmd_limitfix(a[1], *a[2:]),
      'pmfix': lambda: cmd_pmfix(a[1], *a[2:]),
      'cellfix': lambda: cmd_cellfix(a[1], a[2], *a[3:]),
@@ -5383,4 +6153,7 @@ if __name__ == '__main__':
      'asks': lambda: cmd_asks()}
     if a[0] not in COMMANDS:
         sys.exit(f'unknown command {a[0]!r}; python3 catlog.py --help lists them')
+    if a[0] == 'export' or (a[0] == 'site' and a[1:2] and a[1] in ('update', 'build', 'stage')):
+        from heavy import hold  # one heavy CatLog job at a time on this Mac (tools/heavy.py; the user, 2026-12-16)
+        hold('catlog.py ' + ' '.join(a[:2]), ROOT)
     COMMANDS[a[0]]()

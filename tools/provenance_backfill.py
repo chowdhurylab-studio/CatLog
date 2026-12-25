@@ -58,7 +58,9 @@ STAMP = ('read_by', 'reader_model', 'verifier_model', 'read_prompt', 'verify_pro
 PIPELINE = ('catlog.py', 'prompts', 'tools/units.py', '.claude/workflows/catlog-batch.js', '.claude/agents/catlog-reader.md')
 CACHE_VERSION = 5
 PID = r'(?:\d{1,9}|NP[0-9A-F]{8})'
-WORKFILE = re.compile(rf'(?<![\w.])({PID}\.(?:missed\.)?(?:read|verify)\.json)')
+# work files a transcript names: read and verify files, and since 2026-12-08 the verdict files of auditors and database
+# checks too, so catlog.off_model can tell which model wrote them (the backfill itself looks up read and verify files)
+WORKFILE = re.compile(rf'(?<![\w.])({PID}\.(?:missed\.)?(?:read|verify)\.json|audit_[0-9a-f]{{16}}\.json|dbcheck_{PID}\.json)')
 TARGET = re.compile(rf'Write (?:your verdicts to )?\S*?work/({PID}\.(?:missed\.)?(?:read|verify)\.json)')
 OLD = re.compile(rf'^({PID})\.((?:missed\.)?(?:read|verify))\.(\d{{9,11}})\.json$')
 CUR = re.compile(rf'^({PID})\.((?:missed\.)?(?:read|verify))\.json$')

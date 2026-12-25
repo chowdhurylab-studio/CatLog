@@ -18,7 +18,6 @@ wild type | Km = 0.8 ± 0.1 mM -> ['verifier_reject: Table 2 prints a Ki, not a 
 == tools/recheck.py
 0 measurements print a kcat/Km that differs from kcat / Km (kept as printed, noted in the export)
 6 rows carry provenance stamps, filled: reader_model 6, verifier_model 6, read_prompt 0, verify_prompt 0, task_prompt 0, pipeline_commit 0 (0 read by the verifier: missed values); 0 were added before stamping
-  model names without a version (not an exact ID): {'demo-model': 12}
 0 of the 0 rows added before stamping carry a reconstructed stamp, filled: reader_model 0, verifier_model 0, read_prompt 0, verify_prompt 0, pipeline_commit 0 (0 read by the verifier: missed values); 0 have none
 no catlog_wide.jsonl: run python3 catlog.py export first
 6 rows, 2 measurements: 0 problem(s)

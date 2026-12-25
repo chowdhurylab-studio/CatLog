@@ -66,14 +66,17 @@ const VOTES = {
 // lean catlog-reader agent type: these checks read blind (no database values in the task files).
 const CONTEXT = 'CatLog curation task (enzyme kinetics catalog, scientific research). '
 const task = (p) => `Task file: ${DIR}/work/scale_${p}.task.json (if it does not exist, write nothing and report the problem "no task file"). `
-const run = (prompt, opts, model) => limited(() => agent(prompt, { agentType: 'catlog-reader', ...opts, ...(model ? { model } : {}) }))
+const MODEL = 'claude-opus-5-5'  // = catlog.AGENT_MODEL: every agent runs on it, whatever model the chat runs (CLAUDE.md Rules "One model")
+const run = (prompt, opts) => limited(() => agent(prompt, { agentType: 'catlog-reader', ...opts, model: MODEL }))
 // a result counts when it carries tables or votes: agents have put remarks in `problem` (first run, 2026-10-20: two
 // 15797234 refuters noted a Results sentence there, were retried and their votes dropped), so it never decides alone
 const usable = (r) => !!r && ((r.rows && r.rows.length > 0) || (r.tables && r.tables.length > 0))
-const again = async (step) => {  // a dead or empty agent is retried once on Sonnet (as catlog-batch)
+// an empty answer is asked once more on the same model; a stopped agent (a model refusal, the usage limit) is not, and
+// nothing runs on another model (catlog.AGENT_MODEL; the owner, 2026-12-08)
+const again = async (step) => {
   const a = await step()
   if (a && a.problem === 'no task file') return a
-  return usable(a) ? a : ((await step('sonnet')) || a)
+  return usable(a) || !a ? a : ((await step()) || a)
 }
 
 const check = (p) => again((model) => run(

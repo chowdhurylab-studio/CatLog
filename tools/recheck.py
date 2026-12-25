@@ -4,7 +4,10 @@
 2. kcat/Km agreement within tolerance for every complete measurement.
 3. The final export: every value equals its catalog rows' converted value, units are the catalog units, values are
    finite and positive, measurement_ids are unique, each catalog row appears in exactly one measurement, a sequence
-   always has a basis, an 'unresolved' basis has no sequence, and one value per measurement slot.
+   always has a basis, an 'unresolved' basis has no sequence, one value per measurement slot, and a record's products
+   come from one named source (Rhea's ID, BRENDA's entry of one of its EC numbers, a hydrolase's test substrate cut at
+   its released group, or SABIO-RK's entry for its own paper) or it carries a known reason, and a product its paper
+   names stands with its quote and the model that read it.
 Usage: python3 tools/recheck.py   (exit 1 on any problem)
 """
 import json, math, re, sys, collections, time
@@ -12,6 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import catlog  # noqa: E402
+from heavy import hold  # noqa: E402  (one heavy CatLog job at a time on this Mac; the user, 2026-12-16)
+import paper_products  # noqa: E402
+import products  # noqa: E402  (its REASONS)
+import stoichiometry  # noqa: E402  (its BALANCE)
+hold('tools/recheck.py', ROOT)
 
 problems = 0
 rows = sorted((json.loads(l) for l in open(catlog.CATALOG) if l.strip()), key=lambda x: x['pmid'])
@@ -186,6 +194,61 @@ if wide_p.exists():
             problems += 1; print('EXPORT', w['measurement_id'], 'sequence without a basis')
         if str(w.get('sequence_basis', '')).startswith('unresolved') and w.get('sequence'):
             problems += 1; print('EXPORT', w['measurement_id'], 'sequence present although basis is unresolved')
+        # the products (tools/products.py): from one named source, Rhea's reaction with its ID and route, BRENDA's entry
+        # of one of the record's EC numbers (of any, citing its paper, when it has none) with its route, the substrate's
+        # own structure, or SABIO-RK's entry of the record's paper, read 'left → right'; else none, with a known reason
+        if w.get('products'):
+            src = w.get('products_source')
+            # Rhea's reaction through the record's UniProt entry or EC number, or the one a SABIO-RK entry of its own paper
+            # names (products.sabio_rhea: that entry's line was the same reaction, so Rhea's is shown and no entry is carried)
+            rhea = src == 'rhea' and re.fullmatch(r'RHEA:\d+', w.get('rhea_id') or '') and (
+                w.get('rhea_found_by') in ('uniprot', 'ec') or (w.get('rhea_found_by') == products.RHEA_BY_SABIO
+                                                                and products.sabio_links_rhea(w.get('pubmed_id'), w['rhea_id'])))
+            own_ecs = re.findall(r'\d+\.\d+\.\d+\.\d+', w.get('ec_number') or '')
+            own_ecs += [n for e in own_ecs for n in products.ec_moved().get(e, ())]  # and what an old number is now
+            brenda = (src == 'brenda' and w.get('brenda_found_by') in ('paper', 'ec') and not w.get('rhea_id')
+                      and re.fullmatch(r'\d+\.\d+\.\d+\.\d+', w.get('brenda_ec') or '')
+                      # one of its EC numbers; a record with none (and no UniProt entry) only by an entry citing its paper
+                      and (w['brenda_ec'] in own_ecs or (not own_ecs and not w.get('uniprot_id') and w['brenda_found_by'] == 'paper')))
+            # a hydrolase's test substrate cut at the group it releases (products.released_find): no database IDs, EC 3 only,
+            # a partial number ('3.4.21.-') too
+            structure = (src == 'structure' and not w.get('rhea_id') and not w.get('brenda_ec')
+                         and products.only_hydrolases(w.get('ec_number'), {'moved': products.ec_moved()}) and len(w['products']) == 2)
+            # SABIO-RK's entry for the record's own paper (products.sabio_find): its entry ID, of that paper, no other IDs
+            sabio = (src == 'sabio' and w.get('sabio_found_by') == 'paper' and not w.get('rhea_id') and not w.get('brenda_ec')
+                     and products.sabio()['id'].get(str(w.get('sabio_entry') or '')) == str(w.get('pubmed_id')))
+            if not (rhea or brenda or structure or sabio) or ' → ' not in (w.get('reaction') or '') or w.get('products_reason') \
+                    or (src != 'sabio' and (w.get('sabio_entry') or w.get('sabio_found_by'))):
+                problems += 1; print('EXPORT', w['measurement_id'], 'products without one named source', src, w.get('rhea_id'),
+                                     w.get('brenda_ec'), w.get('brenda_found_by'), w.get('sabio_entry'))
+        elif 'products' in w and w.get('products_reason') not in products.REASONS:
+            problems += 1; print('EXPORT', w['measurement_id'], 'no products and no known reason', w.get('products_reason'))
+        # its stoichiometry (tools/stoichiometry.py): the line's compounds, each with its signed number, what is made the
+        # record's products by name, ChEBI ID and number, and the balance, counted again from the ChEBI IDs
+        if 'stoichiometry' in w:
+            line = (w.get('reaction') or '').replace('1/2 ', '0.5 ')
+            if (stoichiometry.line_of(w['stoichiometry']) != line if line else w['stoichiometry']) or (
+                    w.get('reaction_balance') or '') not in (stoichiometry.BALANCE if line else ('',)):
+                problems += 1; print('EXPORT', w['measurement_id'], 'stoichiometry is not its reaction line\'s', line[:100], '|',
+                                     stoichiometry.text(w['stoichiometry'])[:160], '|', w.get('reaction_balance'))
+            elif line and [(x['name'], x['chebi'], x['coefficient']) for x in w['stoichiometry'] if not str(x['coefficient']).startswith('-')] != [
+                    (x['name'], x['chebi'], stoichiometry.signed(x.get('count', 1), 1)) for x in w['products']]:
+                problems += 1; print('EXPORT', w['measurement_id'], 'what its stoichiometry makes is not its products', stoichiometry.text(w['stoichiometry'])[:160],
+                                     '|', '; '.join(f"{x.get('count', 1)} {x['name']} [{x['chebi']}]" for x in w['products'])[:160])
+            elif line and (counted := stoichiometry.counted(w['stoichiometry'], w['products_source'])) not in ('', w['reaction_balance']):
+                problems += 1; print('EXPORT', w['measurement_id'], 'the balance of its stoichiometry is', counted, 'not', w['reaction_balance'], '|',
+                                     stoichiometry.text(w['stoichiometry'])[:160])
+            # what CatLog filled in only adds to the line BRENDA or SABIO-RK write, says what and from what, and balances
+            done, was = w.get('reaction_completed') or '', w.get('reaction_as_written') or ''
+            if (done or was) and not (
+                    w.get('products_source') in ('brenda', 'sabio') and was != line and stoichiometry.DONE.fullmatch(done)
+                    and stoichiometry.added(w['stoichiometry'], was) == re.split(' from | by ', done)[0]
+                    and w.get('reaction_balance') in ('balanced', 'balanced except H+')):
+                problems += 1; print('EXPORT', w['measurement_id'], 'a filled-in equation that is not its source\'s with more', done, '|',
+                                     was[:100], '|', line[:120], '|', w.get('reaction_balance'))
+        # the product the paper names (tools/paper_products.py): with its quote and model, compared only with a reaction
+        if wrong := paper_products.problem(w):
+            problems += 1; print('EXPORT', w['measurement_id'], wrong, '|', *(str(w.get(k) or '')[:80] for k in paper_products.FIELDS))
     dup_mid = [k for k, n in collections.Counter(w['measurement_id'] for w in W).items() if n > 1]
     later = {rid for rid, r in by_id.items() if (r.get('added') or '') >= t_wide}  # added after the last export
     missing = [rid for rid in by_id if seen[rid] != 1 and rid not in later]

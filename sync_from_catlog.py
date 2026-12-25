@@ -16,8 +16,9 @@ prompts/versions/ with a MANIFEST.tsv, so that every read_prompt, verify_prompt 
 Every change to a copied file is made here, by code:
   1. SCRUBS, in order. Each names its files and how often it must match; when it matches more or less often, the
      source has changed and the sync stops rather than apply a rule blindly.
-  2. E-mail addresses in Python string literals become the CATLOG_CONTACT_EMAIL setting: the User-Agent contact and
+  2. E-mail addresses in Python string literals become the CATLOG_CONTACT setting: the User-Agent contact and
      the email= / mailto= parameter of the NCBI, Crossref and OpenAlex requests, left out while the setting is empty.
+     (Since December 2026 the source holds no address: its tools/contact.py reads that setting itself.)
   3. People's names become the neutral labels of NAMES.tsv ('name<TAB>label' per line, '#' starts a comment; an
      optional third field 'path=N,...' says how often a copied file may hold the name as code, e.g. an identifier).
      That file is private and never part of this repository; without it nothing is written.
@@ -44,16 +45,21 @@ MAX_BYTES = 5 * 1024 * 1024
 HOME = r'/[U]sers/[^/\'"`\s]+'  # a macOS home folder, any user
 VERSIONS = 'prompts/versions'  # the saved prompt and task texts, here
 
-TOOLS = '''brenda_count brenda_overlap brenda_values censored_scan corrigendum coverage db_values dbcheck dbcompare discover_europepmc
-elsevier_to_text enrich export_site fetch human_review ids jats_to_text km_gain lane_agent nd_census nopmid
-provenance_backfill publication_years recheck ref_sequences ref_structures release_tree reprint_pairs sabio_values
-scale_sweep sequences site_release skid_values strenda_values structures test_blind_check test_correction_notices test_dropped_relabel test_superseded_drop
-test_provenance test_provenance_backfill test_publication_years uniprot_values units vmax_sweep'''.split()
+TOOLS = '''brenda_count brenda_overlap brenda_values censored_scan contact corrigendum coverage db_values dbcheck dbcompare
+discover_europepmc elsevier_to_text enrich export_site fetch heavy human_review ids jats_to_text km_gain lane_agent nd_census
+nopmid paper_products products products_pass provenance_backfill publication_years reaction_sweep reaction_text recheck
+ref_sequences ref_structures release_tree reprint_pairs sabio_values scale_sweep sequences site_release skid_values
+stoichiometry strenda_values structures uniprot_values units vmax_sweep
+test_ask_again test_blind_check test_bound_sign test_chain_ec test_chebi_hydrogens test_construct_span test_copy_drop
+test_correction_notices test_dropped_relabel test_enzyme_down test_enzymemap test_name_alone
+test_nd_marker test_one_model test_paper_products test_products test_provenance test_provenance_backfill
+test_publication_years test_quote_font test_reaction_sweep test_reaction_withheld test_stoichiometry
+test_superseded_drop'''.split()
 INCLUDE = (['catlog.py', 'config.json']
            + [f'tools/{t}.py' for t in TOOLS]
            + [f'prompts/{p}.md' for p in ('audit_standard', 'dbcheck', 'read', 'scale', 'verify', 'vmax')]
            + [f'.claude/workflows/catlog-{w}.js' for w in ('audit', 'batch', 'chrome-lanes', 'corrigendum', 'dbcheck',
-                                                           'nd-census', 'scale', 'vmax')]
+                                                           'nd-census', 'reaction-sweep', 'scale', 'vmax')]
            + ['.claude/agents/catlog-reader.md', '.claude/commands/audit.md', '.claude/commands/batch.md'])
 
 # path here -> path in SOURCE, where git ignores it: the workflows and the tool of catalogue sweeps that ran from the
@@ -76,6 +82,10 @@ EXCLUDE = {  # fnmatch pattern ('*' crosses '/') -> why it stays out
     'tools/headless.py': "a headless-Chrome helper for the authors' site checks; nothing here uses it",
     'tools/lane_watch.py': "a watcher for the authors' download sessions (their /download runbook, not included)",
     'tools/text_check.py': "the website wording check; nothing here uses it",
+    'tools/test_paper_product_use.py': "a test of how the website uses the products papers name: it reads the website's "
+                                       "own code and the wording check, which are not here",
+    'tools/test_full_name_decides.py': "a test of the structure lookup whose cases read the PubChem answers cached in the "
+                                       "authors' enrich/ folder, which is working data",
     '.claude/commands/archive.md': "moves the authors' agent logs to their cluster archive",
     '.claude/commands/download.md': "the authors' download runbook: their browser, campus access and internal guides",
     '.claude/settings.json': "the authors' local permissions and hooks (.claude/settings.example.json is this copy's)",
@@ -186,6 +196,23 @@ SCRUBS = [
         1, 'fresh clone: export without sources/db_values.tsv'),
     lit('tools/db_values.py', "with open(S / 'db_values.tsv', 'w') as out:\n",
         "S.mkdir(exist_ok=True)\nwith open(S / 'db_values.tsv', 'w') as out:\n", 1, 'fresh clone: db_values makes sources/'),
+    lit('tools/structures.py', "        comp, by_name, entry = {}, defaultdict(set), defaultdict(list)\n"
+                               "        with gzip.open(REF / 'sabio_compounds.tsv.gz', 'rt') as f:\n",
+        "        comp, by_name, entry = {}, defaultdict(set), defaultdict(list)\n"
+        "        if not (REF / 'sabio_compounds.tsv.gz').exists():  # no SABIO-RK download here (README: Reactions): its routes find nothing\n"
+        "            _sabio = (comp, by_name, entry)\n            return _sabio\n"
+        "        with gzip.open(REF / 'sabio_compounds.tsv.gz', 'rt') as f:\n", 1,
+        "fresh clone: structure lookups without SABIO-RK's compounds"),
+    lit('tools/structures.py', "        idx = defaultdict(list)\n        with open(path) as f:\n            next(f)\n",
+        "        idx = defaultdict(list)\n"
+        "        if not os.path.exists(path):  # no database table yet (tools/db_values.py builds it): no same-paper names\n"
+        "            _db[p] = idx\n            return idx\n"
+        "        with open(path) as f:\n            next(f)\n", 1,
+        'fresh clone: structure lookups without sources/db_values.tsv'),
+    lit('tools/products.py', "    held = {line.split('\\t')[0] for line in WITHHELD.read_text().splitlines()[1:]}\n",
+        "    # no list here (the authors keep it with their working data): no reaction is withheld\n"
+        "    held = {line.split('\\t')[0] for line in WITHHELD.read_text().splitlines()[1:]} if WITHHELD.exists() else set()\n",
+        1, "fresh clone: export without the authors' list of withheld reactions"),
     # catlog.py prompt: the saved texts this copy keeps in prompts/versions/
     lit('catlog.py', "    for saved in (WORK / 'prompts' / f'{h}.md', ROOT / 'sources' / 'prompt_versions' / f'{h}.md'):"
                      "  # the latter: backfill\n",
@@ -194,9 +221,9 @@ SCRUBS = [
         1, 'prompt: the saved texts in prompts/versions/'),
     # what users and services see: no institution, no authors' folder name
     lit('tools/km_gain.py', "UA = {'User-Agent': 'catlog-v2/1.0 (research text mining; Iowa State University)'}\n",
-        "CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')  # a contact e-mail for the APIs' polite pools (README: settings)\n"
-        "UA = {'User-Agent': 'catlog-v2/1.0 (research text mining)' + (f' (mailto:{CONTACT})' if CONTACT else '')}\n",
-        1, 'km_gain: the contact setting, not the institution, in the User-Agent'),
+        "CONTACT = os.environ.get('CATLOG_CONTACT', '')  # a contact e-mail for the APIs' polite pools (README: settings)\n"
+        "UA = {'User-Agent': 'catlog-v2/1.0 (research text mining)' + (f' ({CONTACT})' if CONTACT else '')}\n",
+        1, 'km_gain: the contact setting (as tools/contact.py names it), not the institution, in the User-Agent'),
     lit('tools/fetch.py', 'put ELSEVIER_API_KEY in catlog-v2/.env',
         'set ELSEVIER_API_KEY (in the environment or a .env file in the CatLog folder)', 1, "fetch: no authors' folder name"),
     lit('catlog.py', '<code>catlog-v2/inbox/', '<code>inbox/', 2, "asks page: no authors' folder name"),
@@ -277,6 +304,21 @@ SCRUBS = [
         "@unittest.skipUnless((TOOLS.parent / py.BRENDA).exists(), 'needs sources/brenda_values_by_year_2026_1.tsv '\n"
         "                     '(BRENDA counts, not in this repository)')\nclass Shipped(unittest.TestCase):\n", 1,
         'test: skipped without its BRENDA data file'),
+    # tests that read the authors' own list, or the website's code, do so only where it is there
+    lit('tools/test_reaction_withheld.py', "    def test_the_list(self):\n",
+        "    @unittest.skipUnless(products.WITHHELD.exists(), \"needs the authors' list sources/reaction_withheld.tsv \"\n"
+        "                         '(working data, not in this repository)')\n    def test_the_list(self):\n", 1,
+        "test: skipped without the authors' list"),
+    lit('tools/test_ask_again.py', "sys.exit(1 if fails else 0)\n",
+        "if fails or __name__ == '__main__':  # imported (unittest discover): no exit while every case holds\n"
+        "    sys.exit(1 if fails else 0)\n", 1, 'test: can be imported by unittest discover'),
+    lit('tools/test_stoichiometry.py', "    import pages\n",
+        "    try:\n        import pages\n"
+        "    except ImportError:  # the website's own code is not in this repository: its two checks below are left out\n"
+        "        pages = None\n", 1, "test: runs without the website's code"),
+    Rule('tools/test_stoichiometry.py', r"(?s)^    \*_, reactions, lines = pages\.record_xrefs\(.*?'H2O, H\+ from RHEA:10032'\)\)\}\)\n",
+         lambda m: '    if pages:\n' + ''.join('    ' + line + '\n' for line in m.group(0).splitlines()), 1,
+         "test: the record page's checks only with the website's code"),
     # tools/reread_copies.py (from SOURCE's work/ folder): this repository's catlog.py
     Rule('tools/reread_copies.py', r"^import collections, json, re, sys\nsys\.argv, args = \['catlog\.py'\], sys\.argv\[1:\]\n"
                                    r"sys\.path\.insert\(0, '" + HOME + r"/Documents/catlog-v2'\)$",
@@ -302,12 +344,18 @@ SCRUBS = [
          + ['.claude/workflows/catlog-audit-followup.js', '.claude/workflows/catlog-unitcheck.js'],
          r"^const DIR = '" + HOME + r"/Documents/catlog-v2'$", js_root('DIR'), 6, 'workflows: args.root'),
     Rule(['.claude/workflows/catlog-nd-census.js', '.claude/workflows/catlog-reprint-pairs.js',
-          '.claude/workflows/catlog-reprint-third-opinion.js', '.claude/workflows/catlog-corrigendum.js'],
-         r"^const ROOT = '" + HOME + r"/Documents/catlog-v2'$", js_root('ROOT'), 4, 'workflows: args.root'),
+          '.claude/workflows/catlog-reprint-third-opinion.js', '.claude/workflows/catlog-corrigendum.js',
+          '.claude/workflows/catlog-reaction-sweep.js'],
+         r"^const ROOT = '" + HOME + r"/Documents/catlog-v2'$", js_root('ROOT'), 5, 'workflows: args.root'),
+    lit('tools/reaction_sweep.py', "json.dumps({'dir': str(out), 'parts': parts, 'lanes': 6})",
+        "json.dumps({'dir': str(out), 'parts': parts, 'lanes': 6, 'root': str(ROOT)})", 1,
+        'reaction sweep: the arguments it prints for the workflow name the folder (args.root)'),
     Rule(FROM_WORK, r"^const SCRATCH = '/private/tmp/claude-\d+/[^'\n]*/scratchpad(/[a-z]+)?'$",
          lambda m: ("const SCRATCH = String((args && !Array.isArray(args) && args.scratch) || '/tmp/catlog-scratch')"
                     + (f" + '{m.group(1)}'" if m.group(1) else '') + "  // the agents' scratch folder (args.scratch)"),
          4, "workflows: args.scratch, not the authors' session folder"),
+    lit('.claude/workflows/catlog-reaction-sweep.js', ", its CLAUDE.md is already in your context) is a public catalog",
+        ') is a public catalog', 1, "reaction sweep: the authors' notes are not in this copy, so no agent has them"),
     lit('.claude/workflows/catlog-reprint-pairs.js', 'const pmids = Array.isArray(args) ? args : []',
         'const pmids = Array.isArray(args) ? args : ((args && args.pmids) || [])  // a list, or {pmids, root}', 1,
         'reprint pairs: {pmids, root} too'),
@@ -340,8 +388,9 @@ SCRUBS = [
     Rule('.claude/commands/batch.md', r'^8\. Every 10th batch and when the loop stops, keep a data checkpoint '
                                       r'\(the catalog has no other backup\):\n   `git commit [^\n]*\n   \(named paths only[^\n]*\n',
          '8. Every 10th batch and when the loop stops, back up the data files (catalog.jsonl, rejected.jsonl, bounds.jsonl,\n'
-         '   papers.tsv, log.tsv, human_review/): this repository git-ignores them, so never `git add -f` them here; keep\n'
-         '   them in a separate private repository or backup.\n', 1, 'batch command: the data never goes into this repository'),
+         '   paper_products.jsonl, papers.tsv, log.tsv, human_review/): this repository git-ignores them, so never\n'
+         '   `git add -f` them here; keep them in a separate private repository or backup.\n', 1,
+         'batch command: the data never goes into this repository'),
     # prompts: the agents' folder is the one their task names
     Rule(['prompts/scale.md', 'prompts/vmax.md'], r'`cd ' + HOME + r'/Documents/catlog-v2 && ', '`cd <the CatLog folder> && ',
          2, 'prompts: folder'),
@@ -349,13 +398,13 @@ SCRUBS = [
     Rule(f'{VERSIONS}/*.md', HOME + r'/Documents/catlog-v2', '<the CatLog folder>', None, 'saved texts: the folder'),
 ]
 
-# ---------- e-mail addresses -> CATLOG_CONTACT_EMAIL ----------
+# ---------- e-mail addresses -> CATLOG_CONTACT ----------
 
 EMAIL = r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 EMAIL_RX = re.compile(EMAIL)
 TEST_ADDRESS = re.compile(r'@example\.(?:org|com|net|invalid)$', re.I)
 SPOT = re.compile(r' \((?:mailto:)?(?P<ua>' + EMAIL + r')\)|(?P<sep>[?&])(?P<key>email|mailto)=(?P<param>' + EMAIL + ')')
-CONTACT_DEF = ("CONTACT = os.environ.get('CATLOG_CONTACT_EMAIL', '')"
+CONTACT_DEF = ("CONTACT = os.environ.get('CATLOG_CONTACT', '')"
                "  # a contact e-mail for the APIs' polite pools (README: settings)")
 
 
@@ -388,7 +437,7 @@ def balanced(piece):
 
 
 def contact(path, text, errors):
-    """Each e-mail address in a string literal -> an expression of CONTACT (the CATLOG_CONTACT_EMAIL setting)."""
+    """Each e-mail address in a string literal -> an expression of CONTACT (the CATLOG_CONTACT setting)."""
     items = tokens(text)
     edits = []
     for i, (is_str, lit_text, a, b) in enumerate(items):
@@ -460,7 +509,7 @@ def define_contact(path, text, errors):
             mods = sorted(mods + ['os']) if mods == sorted(mods) else mods + ['os']
             lines[plain.lineno - 1] = 'import ' + ', '.join(mods) + '\n'
         else:
-            add.append('import os  # noqa: E402  (CATLOG_CONTACT_EMAIL)\n')
+            add.append('import os  # noqa: E402  (CATLOG_CONTACT)\n')
     return ''.join(lines[:line - 1] + add + [CONTACT_DEF + '\n'] + lines[line - 1:])
 
 
@@ -504,6 +553,12 @@ GENDERED = re.compile(r'(?<![A-Za-z])(?:he|she|his|her|hers|him|himself|herself|
 KEYS = (r'AKIA[0-9A-Z]{16}', r'gh[pousr]_[A-Za-z0-9]{30,}', r'github_pat_\w{30,}', r'sk-(?:ant-)?[A-Za-z0-9_-]{20,}',
         r'xox[abprs]-[A-Za-z0-9-]{10,}', r'-----BEGIN [A-Z ]*PRIVATE KEY-----', r'(?<![0-9a-fA-F])[0-9a-f]{32}(?![0-9a-fA-F])',
         r'''(?i)\b(?:api[_-]?key|apikey|secret|token|password)\b\s*[:=]\s*['"][A-Za-z0-9_\-]{16,}['"]''')
+# text that a KEYS pattern matches and that is no key, each read: listed by the first 12 hex digits of the SHA-256 of the
+# matched text, so that this file holds none of it and nothing else passes
+NOT_KEYS = {
+    'c9a286d2686f': "tools/ref_structures.py: Zenodo's published MD5 of EnzymeMap's compound_to_smiles.json (record 8254726)",
+    '26415058878f': "tools/products.py: a comment on a substrate's printed name less its leaving group's token, a peptide's name",
+}
 DETECTOR = re.compile(r'/[U]sers/\|')  # the site tools' local-path checks: a regex alternative, not a path
 PAPER_ID = re.compile(r'(?<!\d)\d{4,9}(?!\d)|(?i:(?<![0-9a-z])np[0-9a-f]{8}(?![0-9a-z]))')  # PMID9876543, 1234567.json too
 
@@ -568,7 +623,7 @@ def check(content, src, names, errors):
             if held and any(t.upper() in held for t in PAPER_ID.findall(line)):
                 errors.append(f'{path}:{i}: a paper id from the held-out lists')
             for k in KEYS:
-                if re.search(k, line):
+                if any(hashlib.sha256(m.group(0).encode()).hexdigest()[:12] not in NOT_KEYS for m in re.finditer(k, line)):
                     errors.append(f'{path}:{i}: looks like a key ({k[:20]}...)')
         if path.endswith('.py'):
             try:
@@ -779,7 +834,7 @@ def main():
     own = {p: (dest / p).read_text(encoding='utf-8') for p in sorted(OWN) if (dest / p).is_file()}
     held = check({**content, **own}, src, names, errors)  # this repository's own files are checked too, never changed
     identity(dest, src, names, errors)
-    print(f'scrubs: {len(SCRUBS)} rules applied; {mails} e-mail literals now use CATLOG_CONTACT_EMAIL; names: '
+    print(f'scrubs: {len(SCRUBS)} rules applied; {mails} e-mail literals now use CATLOG_CONTACT; names: '
           + (', '.join(f'{label} {k}' for label, k in sorted(labelled.items())) or 'none found'))
     print(f"saved texts: {len(texts)} in {VERSIONS}/ ({', '.join(f'{v} {k}' for k, v in kinds.items() if v)}), "
           f"{sum(1 for r in rows[1:] if r.endswith('yes'))} with the authors' folder replaced")

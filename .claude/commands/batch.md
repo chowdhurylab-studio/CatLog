@@ -25,14 +25,18 @@ and `catlog-corrigendum` (when step 5 lists Correction notices).
    started before an account switch can lose it; ~/.claude/settings.json has `enableWorkflows: true` since 2026-10-11,
    so it comes back within minutes, also in a running chat, unless the account's organization forbids workflows):
    check it again next round; meanwhile start the same agents yourself with the Agent tool, LANES at a time, using the reader and
-   verifier prompts in `.claude/workflows/catlog-batch.js` and the check prompt in `.claude/workflows/catlog-dbcheck.js` (read them once). If its result has a
-   `stop` field (3 agents in a row returned nothing: the session usage limit), do step 3 with all the PMIDs, the ones
+   verifier prompts in `.claude/workflows/catlog-batch.js` and the check prompt in `.claude/workflows/catlog-dbcheck.js` (read them once),
+   with model `opus` (claude-opus-5-5; never another model) and the workflow's label as each description
+   (`read:<PMID>`, `verify:<PMID>`, `verify.missed:<PMID>`, `dbcheck:<PMID>`: add and dbcheck-record find refused agents by them). If its result has a
+   `stop` field (two stopped agents per lane in a row, at least 8: the session usage limit), do step 3 with all the PMIDs, the ones
    it lists in `not_started` included (add puts papers without agent files back in the queue without counting a
    failure; a `reread` would count one), say the stop reason in one line and stop the loop here: do not
    start another batch until the user says the limit is back.
-3. `python3 catlog.py add <the same PMIDs>` (all of them in one call). If 3 or more came back without agent files (the
-   usage limit hit mid-round), add puts those back in the queue itself (finished reads kept, not counted as failures).
-   A paper it still leaves as `reading` (one reader or verifier died, or its files are out of date):
+3. `python3 catlog.py add <the same PMIDs>` (all of them in one call). A paper whose agent the model refused (Opus
+   5.5's safeguards; nothing runs on another model: CLAUDE.md Rules "One model") add sets aside as `refused` itself, and
+   a paper whose agent ran on another model or switched partway it sends back to be read or checked again. If 3 or more
+   others came back without agent files (the usage limit hit mid-round), add puts those back in the queue itself
+   (finished reads kept, not counted as failures). A paper it still leaves as `reading` (one reader or verifier died, or its files are out of date):
    `python3 catlog.py reread <PMID> "<what add said>"` and carry on; never stop the loop for it.
    Then `python3 catlog.py dbcheck-record` (the database checks of step 2: usable verdicts go to
    sources/database_corrections.tsv, also those it lists under "evidence to look at" (a number the paper does not
@@ -59,8 +63,8 @@ and `catlog-corrigendum` (when step 5 lists Correction notices).
 7. If this batch added no values, or status says "no progress", work through the authors' notes ("When nothing moves"; not included here) before
    the next batch, and say in one line what was stuck and what you changed.
 8. Every 10th batch and when the loop stops, back up the data files (catalog.jsonl, rejected.jsonl, bounds.jsonl,
-   papers.tsv, log.tsv, human_review/): this repository git-ignores them, so never `git add -f` them here; keep
-   them in a separate private repository or backup.
+   paper_products.jsonl, papers.tsv, log.tsv, human_review/): this repository git-ignores them, so never
+   `git add -f` them here; keep them in a separate private repository or backup.
 
 Keep going. If many rows are rejected for the same CODE reason (a unit that does not convert, a quote check), that is
 a bug: fix it as the authors' notes ("Improving as you go"; not included here) say, `reread` the affected papers, and continue. Verifier rejects

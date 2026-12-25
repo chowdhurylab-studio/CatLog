@@ -131,6 +131,8 @@ def sentences(n_chunks=16):
 def main():
     if sys.argv[1:] == ['sentences']:
         return sentences()
+    if sys.argv[1:]:  # 2026-12-10: a reader asked for --help and the scan rewrote the list during a pass
+        sys.exit(__doc__)
     pool, have = candidates()
     mut, wt = set(), set()  # papers with both a mutant and a wild-type record: dead mutants are the point (item 7)
     if (ROOT / 'catlog_wide.jsonl').exists():
